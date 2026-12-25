@@ -4,8 +4,16 @@ import { useQuery } from '@tanstack/react-query'
 import { BookMarked, ChevronRight, ListChecks, Lock, ScrollText } from 'lucide-react'
 import { tagApi } from '@/api/tags'
 import { extractErrorMessage } from '@/api/client'
-import { JLPT_LEVELS } from '@/api/types'
-import { LEVEL_META, OTHER_STYLE, groupTagsByLevel, lessonTitle, parseTagName } from '@/lib/levels'
+import { JLPT_LEVELS, type TagResponse } from '@/api/types'
+import {
+  LESSON_GROUP_THRESHOLD,
+  LEVEL_META,
+  OTHER_STYLE,
+  chunkLessons,
+  groupTagsByLevel,
+  lessonTitle,
+  parseTagName,
+} from '@/lib/levels'
 import { LEVEL_QUIZ_SIZES, lessonQuery, levelQuizQuery } from '@/lib/lesson'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -147,37 +155,92 @@ export function StudyBrowsePage() {
           description="Khi có từ vựng cho cấp độ này, các bài học sẽ xuất hiện ở đây."
         />
       ) : (
-        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {lessons.map((tag) => {
-            const count = tag.wordCount ?? 0
-            const empty = count === 0
-            const { lesson } = parseTagName(tag.name)
-            return (
-              <CardButton
-                key={tag.id}
-                disabled={empty}
-                onClick={() => navigate(`/study/vocab?${lessonQuery(tag)}`)}
-                className="flex items-center gap-3 p-3 sm:p-4"
-              >
-                <span
-                  className={cn(
-                    'flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border-b-4 text-lg font-black',
-                    empty ? 'border-border-strong bg-border text-muted-foreground' : style.solid,
-                  )}
-                >
-                  {empty ? <Lock className="h-5 w-5" /> : (lesson ?? <BookMarked className="h-5 w-5" />)}
-                </span>
-                <span className="min-w-0">
-                  <span className="block truncate font-extrabold">{lessonTitle(tag.name)}</span>
-                  <span className="block text-xs font-bold text-muted-foreground">
-                    {empty ? 'Sắp có' : `${count} từ vựng`}
-                  </span>
-                </span>
-              </CardButton>
-            )
-          })}
-        </div>
+        <LessonList
+          lessons={lessons}
+          solidClass={style.solid}
+          onOpen={(tag) => navigate(`/study/vocab?${lessonQuery(tag)}`)}
+        />
       )}
     </div>
   )
 }
+
+/** Lưới các bài; cấp độ có rất nhiều bài nhỏ (N2 theo số từ) thì gom theo nhóm 100 bài, bấm mở từng nhóm. */
+function LessonList({
+  lessons,
+  solidClass,
+  onOpen,
+}: {
+  lessons: TagResponse[]
+  solidClass: string
+  onOpen: (tag: TagResponse) => void
+}) {
+  if (lessons.length <= LESSON_GROUP_THRESHOLD) {
+    return <LessonGrid lessons={lessons} solidClass={solidClass} onOpen={onOpen} className="mt-5" />
+  }
+  return (
+    <div className="mt-5 flex flex-col gap-3">
+      {chunkLessons(lessons).map((chunk, i) => {
+        const words = chunk.tags.reduce((sum, tag) => sum + (tag.wordCount ?? 0), 0)
+        return (
+          <details key={chunk.label} open={i === 0} className="group rounded-2xl border-2 border-border bg-card">
+            <summary className="flex cursor-pointer list-none items-center gap-3 p-4 font-extrabold">
+              <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
+              <span className="flex-1">{chunk.label}</span>
+              <span className="text-sm font-bold text-muted-foreground">
+                {chunk.tags.length} bài · {words} từ
+              </span>
+            </summary>
+            <LessonGrid lessons={chunk.tags} solidClass={solidClass} onOpen={onOpen} className="px-4 pb-4" />
+          </details>
+        )
+      })}
+    </div>
+  )
+}
+
+function LessonGrid({
+  lessons,
+  solidClass,
+  onOpen,
+  className,
+}: {
+  lessons: TagResponse[]
+  solidClass: string
+  onOpen: (tag: TagResponse) => void
+  className?: string
+}) {
+  return (
+    <div className={cn('grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4', className)}>
+      {lessons.map((tag) => {
+        const count = tag.wordCount ?? 0
+        const empty = count === 0
+        const { lesson } = parseTagName(tag.name)
+        return (
+          <CardButton
+            key={tag.id}
+            disabled={empty}
+            onClick={() => onOpen(tag)}
+            className="flex items-center gap-3 p-3 sm:p-4"
+          >
+            <span
+              className={cn(
+                'flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border-b-4 text-lg font-black',
+                empty ? 'border-border-strong bg-border text-muted-foreground' : solidClass,
+              )}
+            >
+              {empty ? <Lock className="h-5 w-5" /> : (lesson ?? <BookMarked className="h-5 w-5" />)}
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate font-extrabold">{lessonTitle(tag.name)}</span>
+              <span className="block text-xs font-bold text-muted-foreground">
+                {empty ? 'Sắp có' : `${count} từ vựng`}
+              </span>
+            </span>
+          </CardButton>
+        )
+      })}
+    </div>
+  )
+}
+

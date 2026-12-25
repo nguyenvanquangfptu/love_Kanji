@@ -103,3 +103,24 @@ export function groupTagsByLevel(tags: TagResponse[]): Record<JlptLevel | 'OTHER
   }
   return groups
 }
+
+/** Cấp độ có nhiều bài hơn chừng này (vd. N2 theo số từ Mimikara: mỗi số một bài) thì gom bài theo nhóm. */
+export const LESSON_GROUP_THRESHOLD = 60
+export const LESSON_GROUP_SIZE = 100
+
+/** Gom bài theo số bài: 1-100, 101-200... (bài không có số vào nhóm cuối). */
+export function chunkLessons(tags: TagResponse[], size = LESSON_GROUP_SIZE) {
+  const chunks = new Map<number, TagResponse[]>()
+  for (const tag of tags) {
+    const { lesson } = parseTagName(tag.name)
+    const key = lesson === null ? Number.MAX_SAFE_INTEGER : Math.floor((Math.max(lesson, 1) - 1) / size)
+    chunks.set(key, [...(chunks.get(key) ?? []), tag])
+  }
+  return [...chunks.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([key, list]) => ({
+      label: key === Number.MAX_SAFE_INTEGER ? 'Khác' : `Từ ${key * size + 1}–${(key + 1) * size}`,
+      tags: list,
+    }))
+}
+
