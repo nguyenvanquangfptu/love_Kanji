@@ -34,7 +34,7 @@ function ready(file: LessonFile) {
 }
 
 /**
- * Nhập từ vựng theo bài từ file JSON (mỗi file một bài): chọn file thì kiểm tra ngay, chưa ghi gì; bài không còn lỗi
+ * Nhập từ vựng theo bài từ file JSON (mỗi file một bài, hoặc một mảng nhiều bài): chọn file thì kiểm tra ngay, chưa ghi gì; bài không còn lỗi
  * mới nhập được. Từ đã có cùng cách viết, cách đọc thì chỉ gắn vào bài; nhập lại không tạo trùng.
  */
 export function VocabularyImportDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -47,15 +47,25 @@ export function VocabularyImportDialog({ open, onClose }: { open: boolean; onClo
     setBusy('checking')
     const checked: LessonFile[] = []
     for (const file of selected) {
-      const entry: LessonFile = { name: file.name, lesson: null }
+      let lessons: unknown[]
       try {
-        entry.lesson = JSON.parse(await file.text())
-        entry.check = await kanjiApi.importLesson(entry.lesson, true)
-      } catch (error) {
-        entry.failure =
-          error instanceof SyntaxError ? 'Không đọc được file: nội dung không phải JSON hợp lệ.' : extractErrorMessage(error)
+        const parsed: unknown = JSON.parse(await file.text())
+        // Một file có thể chứa nhiều bài (mảng JSON) - vd. cả một lô 100 bài theo số từ.
+        lessons = Array.isArray(parsed) ? parsed : [parsed]
+      } catch {
+        checked.push({ name: file.name, lesson: null, failure: 'Không đọc được file: nội dung không phải JSON hợp lệ.' })
+        continue
       }
-      checked.push(entry)
+      for (const lesson of lessons) {
+        const bai = (lesson as { bai?: unknown } | null)?.bai
+        const entry: LessonFile = { name: lessons.length > 1 ? `${file.name} · ${String(bai)}` : file.name, lesson }
+        try {
+          entry.check = await kanjiApi.importLesson(lesson, true)
+        } catch (error) {
+          entry.failure = extractErrorMessage(error)
+        }
+        checked.push(entry)
+      }
     }
     setFiles(checked)
     setBusy(null)
@@ -86,7 +96,7 @@ export function VocabularyImportDialog({ open, onClose }: { open: boolean; onClo
       open={open}
       onClose={onClose}
       title="Nhập từ vựng theo bài"
-      description="Mỗi file JSON là một bài. Chọn file thì chỉ kiểm tra, chưa ghi gì; bài không còn lỗi mới nhập được."
+      description="Mỗi file JSON là một bài, hoặc một mảng nhiều bài. Chọn file thì chỉ kiểm tra, chưa ghi gì; bài không còn lỗi mới nhập được."
       className="sm:max-w-2xl"
       footer={
         <>
