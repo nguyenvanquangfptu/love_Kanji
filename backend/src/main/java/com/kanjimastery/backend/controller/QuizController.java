@@ -4,6 +4,7 @@ import com.kanjimastery.backend.dto.QuizAnswerRequest;
 import com.kanjimastery.backend.dto.QuizAnswerResponse;
 import com.kanjimastery.backend.dto.QuizQuestionResponse;
 import com.kanjimastery.backend.service.QuizAnswerService;
+import com.kanjimastery.backend.service.LessonSelection;
 import com.kanjimastery.backend.service.QuizService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -29,6 +30,7 @@ public class QuizController {
                     + "nghiêng về chiều người học hay sai. mode=random: chọn từ và hướng hỏi ngẫu nhiên đều. "
                     + "hardWords=true: chỉ lấy từ khó của người học (bỏ qua tagId/level). "
                     + "kanjiIds=1,2,3: hỏi đúng các từ này, vd. các từ làm sai trong một bài thi (bỏ qua các bộ lọc khác). "
+                    + "tagIds=1,2,3: từ của các bài đã chọn (tối đa " + LessonSelection.MAX_LESSONS + " bài). "
                     + "answer=typing: hiện chữ Hán, người học tự gõ cách đọc (chỉ từ có chữ Hán; không gửi cách đọc trước). "
                     + "answer=cloze: câu ví dụ che mất từ, chọn từ điền vào (chỉ từ đã có câu ví dụ). "
                     + "answer=listening: nghe cách đọc (giọng đọc trình duyệt) rồi chọn nghĩa, không có câu ví dụ.")
@@ -41,9 +43,10 @@ public class QuizController {
             @RequestParam(required = false, defaultValue = QuizService.MODE_ADAPTIVE) String mode,
             @RequestParam(required = false, defaultValue = "false") boolean hardWords,
             @RequestParam(required = false) List<Long> kanjiIds,
+            @RequestParam(required = false) List<Long> tagIds,
             @RequestParam(required = false, defaultValue = QuizService.ANSWER_CHOICE) String answer) {
         return ResponseEntity.ok(quizService.generate(authentication.getName(), tagId, level, size, mode, hardWords,
-                kanjiIds, answer));
+                kanjiIds, tagIds, answer));
     }
 
     @Operation(summary = "Gửi kết quả một câu trắc nghiệm",

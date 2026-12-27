@@ -232,6 +232,27 @@ class QuizServiceTest {
     }
 
     @Test
+    void generate_shouldAskTheWordsOfTheChosenLessons_andRefuseLessonsWithoutWords() {
+        givenQuizAllowed();
+        List<Kanji> lessons = IntStream.rangeClosed(1, 12)
+                .mapToObj(i -> word((long) i, "語" + i, "ご" + i, null))
+                .toList();
+        when(kanjiRepository.findAllByTagIds(List.of(40L, 41L))).thenReturn(lessons);
+
+        List<QuizQuestionResponse> questions = quizService.generate("taro", null, null, 10, QuizService.MODE_RANDOM,
+                false, null, List.of(40L, 41L), QuizService.ANSWER_TYPING);
+
+        assertThat(questions).hasSize(10).allSatisfy(question ->
+                assertThat(question.getDirection()).isEqualTo(QuizDirection.TYPE_READING));
+        assertThat(questions).extracting(QuizQuestionResponse::getKanjiId).allMatch(id -> id >= 1 && id <= 12);
+        verify(kanjiRepository, never()).findAllByFilters(any(), any());
+
+        when(kanjiRepository.findAllByTagIds(List.of(42L))).thenReturn(List.of());
+        assertThatThrownBy(() -> quizService.generate("taro", null, null, 10, ADAPTIVE, false, null, List.of(42L),
+                QuizService.ANSWER_CHOICE)).isInstanceOf(BadRequestException.class);
+    }
+
+    @Test
     void generate_shouldRefuseClozeQuiz_whenNoWordHasASentence() {
         givenQuizAllowed();
         when(kanjiRepository.findAllByFilters(null, TAG_ID)).thenReturn(List.of(failedWord, missingWord));

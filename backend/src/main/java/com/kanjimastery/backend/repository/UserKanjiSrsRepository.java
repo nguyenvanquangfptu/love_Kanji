@@ -70,10 +70,31 @@ public interface UserKanjiSrsRepository extends JpaRepository<UserKanjiSrs, Long
                                @Param("kanjiId") Long kanjiId,
                                @Param("now") LocalDateTime now);
 
+    /** Số từ của các bài {@code tagIds} đã có trong lịch ôn (từ nằm ở nhiều bài chỉ tính một lần). */
     @Query(value = """
-            SELECT COUNT(*) FROM kanji_tags kt
-            JOIN user_kanji_srs s ON s.kanji_id = kt.kanji_id AND s.user_id = :userId
-            WHERE kt.tag_id = :tagId
+            SELECT COUNT(*) FROM user_kanji_srs s
+            WHERE s.user_id = :userId
+              AND s.kanji_id IN (SELECT kt.kanji_id FROM kanji_tags kt WHERE kt.tag_id IN (:tagIds))
             """, nativeQuery = true)
-    long countInReviewByTag(@Param("userId") Long userId, @Param("tagId") Long tagId);
+    long countInReviewByTags(@Param("userId") Long userId, @Param("tagIds") Collection<Long> tagIds);
+
+    /** Số thẻ đã đến hạn (kể cả từ mới vừa thêm) của các bài {@code tagIds}. */
+    @Query(value = """
+            SELECT COUNT(*) FROM user_kanji_srs s
+            WHERE s.user_id = :userId AND s.next_review_at <= :now
+              AND s.kanji_id IN (SELECT kt.kanji_id FROM kanji_tags kt WHERE kt.tag_id IN (:tagIds))
+            """, nativeQuery = true)
+    long countDueByTags(@Param("userId") Long userId, @Param("tagIds") Collection<Long> tagIds,
+                        @Param("now") LocalDateTime now);
+
+    /** Thẻ đã đến hạn của các bài {@code tagIds}, đến hạn sớm nhất trước (ôn theo bài đã chọn). */
+    @Query(value = """
+            SELECT s.* FROM user_kanji_srs s
+            WHERE s.user_id = :userId AND s.next_review_at <= :now
+              AND s.kanji_id IN (SELECT kt.kanji_id FROM kanji_tags kt WHERE kt.tag_id IN (:tagIds))
+            ORDER BY s.next_review_at
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<UserKanjiSrs> findDueInLessons(@Param("userId") Long userId, @Param("tagIds") Collection<Long> tagIds,
+                                        @Param("now") LocalDateTime now, @Param("limit") int limit);
 }

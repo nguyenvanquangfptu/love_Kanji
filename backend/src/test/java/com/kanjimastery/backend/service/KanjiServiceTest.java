@@ -220,4 +220,13 @@ class KanjiServiceTest {
         request.setTagIds(List.of(tagIds));
         return request;
     }
+
+    @Test
+    void search_shouldReturnTheWordsOfTheChosenLessons_ignoringTheOtherFilters() {
+        org.springframework.data.domain.Pageable page = org.springframework.data.domain.PageRequest.of(0, 50);
+        when(kanjiRepository.findByTagIds(List.of(5L, 6L), page)).thenReturn(org.springframework.data.domain.Page.empty());
+
+        assertThat(kanjiService.search("N2", "abc", 9L, List.of(5L, 6L, 5L), page)).isEmpty();
+        verify(kanjiRepository, never()).search(any(), any(), any(), any());
+    }
 }

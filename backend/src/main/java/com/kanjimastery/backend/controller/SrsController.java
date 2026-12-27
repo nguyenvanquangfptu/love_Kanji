@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.*;
 import com.kanjimastery.backend.model.Kanji;
 import com.kanjimastery.backend.service.SrsService;
 import com.kanjimastery.backend.service.StudyPlanService;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1/srs")
@@ -37,13 +38,17 @@ public class SrsController {
     private final StudyPlanService studyPlanService;
     private final UserService userService;
 
+    @Operation(summary = "Thẻ của phiên ôn hôm nay",
+            description = "Thẻ đến hạn, dễ quên nhất trước, vừa với kế hoạch hôm nay. extra=true: mọi thẻ đến hạn. "
+                    + "tagIds=1,2,3: chỉ thẻ đến hạn của các bài đã chọn (không cắt theo kế hoạch).")
     @GetMapping("/daily-cards")
     public ResponseEntity<Page<DailyCardResponse>> getDailyCards(
             Authentication authentication,
             @PageableDefault(size = 20) Pageable pageable,
-            @RequestParam(required = false, defaultValue = "false") boolean extra) {
+            @RequestParam(required = false, defaultValue = "false") boolean extra,
+            @RequestParam(required = false) List<Long> tagIds) {
         Long userId = currentUserId(authentication);
-        return ResponseEntity.ok(srsService.getDailyCards(userId, pageable, extra));
+        return ResponseEntity.ok(srsService.getDailyCards(userId, pageable, extra, tagIds));
     }
 
     @Operation(summary = "Kế hoạch ôn hôm nay",
@@ -92,13 +97,18 @@ public class SrsController {
         return ResponseEntity.ok(srsService.addCards(userId, request.getKanjiIds()));
     }
 
-    @Operation(summary = "Số từ của một bài (tag) đã có trong lịch ôn tập")
+    @Operation(summary = "Trạng thái ôn tập của một hay nhiều bài (tag)",
+            description = "tagId=5 (một bài) hoặc tagIds=1,2,3 (Chọn nhiều bài): số từ, số từ đã có trong lịch ôn, số thẻ đã "
+                    + "đến hạn.")
     @GetMapping("/cards/status")
     public ResponseEntity<SrsTagStatusResponse> getTagStatus(
             Authentication authentication,
-            @RequestParam Long tagId) {
+            @RequestParam(required = false) Long tagId,
+            @RequestParam(required = false) List<Long> tagIds) {
         Long userId = currentUserId(authentication);
-        return ResponseEntity.ok(srsService.getTagStatus(userId, tagId));
+        List<Long> lessons = tagIds != null && !tagIds.isEmpty() ? tagIds
+                : tagId != null ? List.of(tagId) : List.of();
+        return ResponseEntity.ok(srsService.getLessonsStatus(userId, lessons));
     }
 
     @Operation(summary = "Lưu ghi chú/cách nhớ riêng cho một từ trong Ôn tập", description = "Để trống là xoá ghi chú.")

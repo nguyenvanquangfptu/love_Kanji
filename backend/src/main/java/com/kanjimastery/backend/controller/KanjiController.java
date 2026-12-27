@@ -41,8 +41,9 @@ public class KanjiController {
             @RequestParam(required = false) String level,
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) Long tagId,
+            @RequestParam(required = false) List<Long> tagIds,
             @PageableDefault(size = 20, sort = "id") Pageable pageable) {
-        return ResponseEntity.ok(kanjiService.search(level, keyword, tagId, pageable));
+        return ResponseEntity.ok(kanjiService.search(level, keyword, tagId, tagIds, pageable));
     }
 
     @GetMapping("/{id}")

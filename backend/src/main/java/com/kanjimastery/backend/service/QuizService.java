@@ -116,6 +116,18 @@ public class QuizService {
     @Transactional(readOnly = true)
     public List<QuizQuestionResponse> generate(String username, Long tagId, String level, Integer size, String mode,
                                                boolean hardWords, List<Long> kanjiIds, String answer) {
+        return generate(username, tagId, level, size, mode, hardWords, kanjiIds, null, answer);
+    }
+
+    /**
+     * @param tagIds nếu có (và không có kanjiIds, hardWords): hỏi từ của các bài này (Chọn nhiều bài), chọn theo điểm
+     *               yếu như trắc nghiệm một bài
+     */
+    @Transactional(readOnly = true)
+    public List<QuizQuestionResponse> generate(String username, Long tagId, String level, Integer size, String mode,
+                                               boolean hardWords, List<Long> kanjiIds, List<Long> tagIds,
+                                               String answer) {
+        List<Long> lessons = LessonSelection.of(tagIds);
         // Hướng hỏi cố định cho mọi câu; null = chọn theo điểm yếu (đọc / viết / nghĩa).
         QuizDirection fixedDirection = switch (answer == null ? ANSWER_CHOICE : answer) {
             case ANSWER_CHOICE -> null;
@@ -150,6 +162,11 @@ public class QuizService {
             pool = kanjiRepository.findAllById(srsService.hardWordIds(userId));
             if (pool.isEmpty()) {
                 throw new BadRequestException("Bạn chưa có từ khó nào để luyện riêng");
+            }
+        } else if (!lessons.isEmpty()) {
+            pool = kanjiRepository.findAllByTagIds(lessons);
+            if (pool.isEmpty()) {
+                throw new BadRequestException("Các bài đã chọn chưa có từ vựng");
             }
         } else {
             JlptLevel normalizedLevel = Levels.optional(level);

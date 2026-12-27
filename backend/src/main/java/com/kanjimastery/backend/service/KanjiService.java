@@ -24,6 +24,7 @@ import com.kanjimastery.backend.repository.TagRepository;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
@@ -39,6 +40,18 @@ public class KanjiService {
 
     @Transactional(readOnly = true)
     public Page<KanjiResponse> search(String level, String keyword, Long tagId, Pageable pageable) {
+        return search(level, keyword, tagId, null, pageable);
+    }
+
+    /**
+     * @param tagIds nếu có: từ của các bài này (Chọn nhiều bài), mỗi từ một lần - bỏ qua level, keyword, tagId
+     */
+    @Transactional(readOnly = true)
+    public Page<KanjiResponse> search(String level, String keyword, Long tagId, List<Long> tagIds, Pageable pageable) {
+        List<Long> lessons = LessonSelection.of(tagIds);
+        if (!lessons.isEmpty()) {
+            return kanjiRepository.findByTagIds(lessons, pageable).map(this::toResponseWithTags);
+        }
         JlptLevel normalizedLevel = Levels.optional(level);
         String pattern = StringUtils.hasText(keyword) ? "%" + keyword.trim().toLowerCase() + "%" : null;
         return kanjiRepository.search(normalizedLevel, pattern, tagId, pageable)

@@ -81,16 +81,28 @@ public class SrsService {
      * {@code extra} = ôn thêm: bỏ hai giới hạn trên, lấy mọi thẻ đến hạn.
      */
     public Page<DailyCardResponse> getDailyCards(Long userId, Pageable pageable, boolean extra) {
+        return getDailyCards(userId, pageable, extra, null);
+    }
+
+    /**
+     * @param tagIds nếu có: chỉ ôn thẻ đến hạn của các bài này (Chọn nhiều bài → Ôn thẻ đến hạn). Người học tự chọn
+     *               phạm vi nên lấy mọi thẻ đến hạn của các bài đó như "Ôn thêm", không cắt theo kế hoạch hôm nay;
+     *               thẻ dễ quên nhất vẫn lên trước.
+     */
+    public Page<DailyCardResponse> getDailyCards(Long userId, Pageable pageable, boolean extra, List<Long> tagIds) {
         LocalDateTime now = calendar.now();
+        List<Long> lessons = LessonSelection.of(tagIds);
         // Composite index idx_user_next_review (user_id, next_review_at).
-        List<UserKanjiSrs> due = srsRepository.findByUserIdAndNextReviewAtLessThanEqualOrderByNextReviewAtAsc(
-                userId, now, PageRequest.of(0, MAX_DUE_CARDS)).getContent();
+        List<UserKanjiSrs> due = lessons.isEmpty()
+                ? srsRepository.findByUserIdAndNextReviewAtLessThanEqualOrderByNextReviewAtAsc(
+                        userId, now, PageRequest.of(0, MAX_DUE_CARDS)).getContent()
+                : srsRepository.findDueInLessons(userId, lessons, now, MAX_DUE_CARDS);
         SchedulingSettings settings = learningProfileService.scheduling(userId);
         Comparator<UserKanjiSrs> riskiestFirst = settings.usesFsrs()
                 ? Comparator.comparingDouble((UserKanjiSrs card) -> cardScheduler.recall(card, now, settings.fsrs()))
                 : DailySessionOrder.mostOverdueFirst(now);
         List<UserKanjiSrs> session;
-        if (extra) {
+        if (extra || !lessons.isEmpty()) {
             session = DailySessionOrder.order(due, riskiestFirst, Integer.MAX_VALUE, Integer.MAX_VALUE);
         } else {
             DailyPlanResponse plan = studyPlanService.today(userId);
@@ -344,9 +356,19 @@ public class SrsService {
     }
 
     public SrsTagStatusResponse getTagStatus(Long userId, Long tagId) {
+        return getLessonsStatus(userId, List.of(tagId));
+    }
+
+    /** Một hay nhiều bài: số từ (mỗi từ một lần), số từ đã có trong lịch ôn, số thẻ đã đến hạn. */
+    public SrsTagStatusResponse getLessonsStatus(Long userId, List<Long> tagIds) {
+        List<Long> lessons = LessonSelection.of(tagIds);
+        if (lessons.isEmpty()) {
+            throw new BadRequestException("Hãy chọn ít nhất một bài");
+        }
         return SrsTagStatusResponse.builder()
-                .totalWords(kanjiRepository.countByTags_Id(tagId))
-                .inReview(srsRepository.countInReviewByTag(userId, tagId))
+                .totalWords(kanjiRepository.countDistinctByTagIds(lessons))
+                .inReview(srsRepository.countInReviewByTags(userId, lessons))
+                .dueNow(srsRepository.countDueByTags(userId, lessons, calendar.now()))
                 .build();
     }
 

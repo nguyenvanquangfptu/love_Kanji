@@ -46,6 +46,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -118,14 +119,26 @@ class SrsServiceTest {
     }
 
     @Test
-    void getTagStatus_shouldReturnWordCountAndCardsInReview() {
-        when(kanjiRepository.countByTags_Id(4L)).thenReturn(43L);
-        when(srsRepository.countInReviewByTag(7L, 4L)).thenReturn(12L);
+    void getTagStatus_shouldReturnWordCountCardsInReviewAndDueCards() {
+        when(kanjiRepository.countDistinctByTagIds(List.of(4L))).thenReturn(43L);
+        when(srsRepository.countInReviewByTags(7L, List.of(4L))).thenReturn(12L);
+        when(srsRepository.countDueByTags(eq(7L), eq(List.of(4L)), any())).thenReturn(5L);
 
         SrsTagStatusResponse result = srsService.getTagStatus(7L, 4L);
 
         assertThat(result.getTotalWords()).isEqualTo(43);
         assertThat(result.getInReview()).isEqualTo(12);
+        assertThat(result.getDueNow()).isEqualTo(5);
+    }
+
+    @Test
+    void getLessonsStatus_shouldCountSeveralLessonsOnce_andRefuseAnEmptyOrTooLargeSelection() {
+        when(kanjiRepository.countDistinctByTagIds(List.of(4L, 5L))).thenReturn(7L);
+
+        assertThat(srsService.getLessonsStatus(7L, List.of(4L, 5L, 4L)).getTotalWords()).isEqualTo(7);
+        assertThatThrownBy(() -> srsService.getLessonsStatus(7L, List.of())).isInstanceOf(BadRequestException.class);
+        List<Long> tooMany = java.util.stream.LongStream.rangeClosed(1, LessonSelection.MAX_LESSONS + 1).boxed().toList();
+        assertThatThrownBy(() -> srsService.getLessonsStatus(7L, tooMany)).isInstanceOf(BadRequestException.class);
     }
 
     @Test
@@ -619,6 +632,18 @@ class SrsServiceTest {
 
         assertThat(srsService.getDailyCards(USER_ID, PageRequest.of(0, 20), true).getContent()).hasSize(3);
         verify(studyPlanService, never()).today(any());
+    }
+
+    @Test
+    void getDailyCards_shouldTakeEveryDueCardOfTheChosenLessons_withoutTodaysPlan() {
+        List<UserKanjiSrs> due = List.of(dueCard(1L, 0), dueCard(2L, 0));
+        when(srsRepository.findDueInLessons(eq(USER_ID), eq(List.of(30L, 31L)), any(), anyInt())).thenReturn(due);
+        when(kanjiRepository.findAllById(anyList())).thenReturn(due.stream().map(card -> kanji(card.getKanjiId())).toList());
+
+        assertThat(srsService.getDailyCards(USER_ID, PageRequest.of(0, 20), false, List.of(30L, 31L)).getContent())
+                .extracting(card -> card.getKanji().getId()).containsExactlyInAnyOrder(1L, 2L);
+        verify(studyPlanService, never()).today(any());
+        verify(srsRepository, never()).findByUserIdAndNextReviewAtLessThanEqualOrderByNextReviewAtAsc(any(), any(), any());
     }
 
     @Test

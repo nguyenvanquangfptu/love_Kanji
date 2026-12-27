@@ -41,7 +41,17 @@ public interface KanjiRepository extends JpaRepository<Kanji, Long> {
 
     long countByIdIn(Collection<Long> ids);
 
-    long countByTags_Id(Long tagId);
+    /** Từ thuộc một trong các bài {@code tagIds} (Chọn nhiều bài); từ nằm ở nhiều bài chỉ tính một lần. */
+    @Query(value = "SELECT DISTINCT k FROM Kanji k JOIN k.tags t WHERE t.id IN :tagIds",
+            countQuery = "SELECT COUNT(DISTINCT k) FROM Kanji k JOIN k.tags t WHERE t.id IN :tagIds")
+    Page<Kanji> findByTagIds(@Param("tagIds") Collection<Long> tagIds, Pageable pageable);
+
+    /** Như {@link #findByTagIds}, không phân trang - làm pool cho trắc nghiệm. */
+    @Query("SELECT DISTINCT k FROM Kanji k JOIN k.tags t WHERE t.id IN :tagIds")
+    List<Kanji> findAllByTagIds(@Param("tagIds") Collection<Long> tagIds);
+
+    @Query("SELECT COUNT(DISTINCT k) FROM Kanji k JOIN k.tags t WHERE t.id IN :tagIds")
+    long countDistinctByTagIds(@Param("tagIds") Collection<Long> tagIds);
 
     @Query("""
             SELECT DISTINCT k FROM Kanji k
