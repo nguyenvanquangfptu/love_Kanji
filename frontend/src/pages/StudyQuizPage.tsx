@@ -754,7 +754,7 @@ function QuizResults({
       </div>
       {retryTotal > 0 && (
         <p className="mt-3 text-sm font-bold text-muted-foreground">
-          Hỏi lại {retryTotal} câu sai sau vài câu: đúng {retryScore}/{retryTotal}
+          Hỏi lại {retryTotal} câu sai: đúng {retryScore}/{retryTotal}
         </p>
       )}
       {groupSummary && <p className="mt-1 text-sm font-semibold text-muted-foreground">Lượt này: {groupSummary}</p>}

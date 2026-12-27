@@ -62,7 +62,7 @@ export function QuizStartDialog({
         {showModes && (
           <div className="pb-2">
             <p className="text-sm font-extrabold">Cách chọn từ</p>
-            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4" role="radiogroup" aria-label="Cách chọn từ">
+            <div className="mt-2 grid grid-cols-2 gap-2" role="radiogroup" aria-label="Cách chọn từ">
               {QUIZ_MODES.map((option) => (
                 <button
                   key={option.value}

@@ -134,7 +134,7 @@ export function StudyBrowsePage() {
             <div className="min-w-0">
               <p className="font-extrabold">Trắc nghiệm tổng hợp {activeLevel}</p>
               <p className="text-sm font-semibold text-muted-foreground">
-                Ưu tiên từ bạn hay sai, lấy từ cả {readyCount} bài
+                Từ mới, từ đang sửa và ôn lại, lấy từ cả {readyCount} bài
               </p>
             </div>
           </div>
