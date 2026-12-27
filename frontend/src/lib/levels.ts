@@ -124,3 +124,58 @@ export function chunkLessons(tags: TagResponse[], size = LESSON_GROUP_SIZE) {
     }))
 }
 
+
+/** Số bài chọn cùng lúc tối đa (Chọn nhiều bài) - giống LessonSelection.MAX_LESSONS ở backend. */
+export const MAX_CHOSEN_LESSONS = 100
+
+/** Số bài của một tag theo quy ước tên; tag không theo quy ước xếp sau cùng. */
+function lessonNumber(tag: TagResponse) {
+  return parseTagName(tag.name).lesson ?? Number.MAX_SAFE_INTEGER
+}
+
+/** Các bài có số bài trong khoảng [from, to] (thứ tự bài). */
+export function lessonsInRange(tags: TagResponse[], from: number, to: number) {
+  const [low, high] = from <= to ? [from, to] : [to, from]
+  return tags.filter((tag) => {
+    const { lesson } = parseTagName(tag.name)
+    return lesson !== null && lesson >= low && lesson <= high
+  })
+}
+
+/** Id các bài đã chọn theo thứ tự bài (để xếp thẻ, tiêu đề, URL ổn định). */
+export function sortLessonIds(tags: TagResponse[], tagIds: Iterable<number>) {
+  const byId = new Map(tags.map((tag) => [tag.id, tag]))
+  return [...tagIds].sort((a, b) => {
+    const tagA = byId.get(a)
+    const tagB = byId.get(b)
+    return (tagA ? lessonNumber(tagA) : Number.MAX_SAFE_INTEGER) - (tagB ? lessonNumber(tagB) : Number.MAX_SAFE_INTEGER)
+  })
+}
+
+/**
+ * Tiêu đề của nhiều bài đã chọn: "Bài 1–20" (liền nhau), "Bài 1, 3, 7", hoặc "Bài 1, 3, 7, 9…" khi chọn rời nhiều bài;
+ * kèm cấp độ nếu mọi bài cùng một cấp.
+ */
+export function chosenLessonsTitle(tags: TagResponse[], tagIds: number[]) {
+  const byId = new Map(tags.map((tag) => [tag.id, tag]))
+  const chosen = tagIds.map((id) => byId.get(id)).filter((tag): tag is TagResponse => tag !== undefined)
+  const levels = new Set(chosen.map((tag) => parseTagName(tag.name).level))
+  const level = levels.size === 1 ? [...levels][0] : null
+  const numbers = chosen
+    .map((tag) => parseTagName(tag.name).lesson)
+    .filter((lesson): lesson is number => lesson !== null)
+    .sort((a, b) => a - b)
+  let title: string
+  if (chosen.length === 0) {
+    title = `${tagIds.length} bài`
+  } else if (numbers.length < chosen.length) {
+    title = chosen.slice(0, 3).map((tag) => tag.name).join(', ') + (chosen.length > 3 ? '…' : '')
+  } else if (numbers.length === 1) {
+    title = `Bài ${numbers[0]}`
+  } else if (numbers.every((n, i) => i === 0 || n === numbers[i - 1] + 1)) {
+    title = `Bài ${numbers[0]}–${numbers[numbers.length - 1]}`
+  } else {
+    title = numbers.length <= 5 ? `Bài ${numbers.join(', ')}` : `Bài ${numbers.slice(0, 4).join(', ')}…`
+  }
+  return { level, title, count: tagIds.length }
+}

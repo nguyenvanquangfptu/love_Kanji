@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BookOpen,
@@ -23,8 +23,9 @@ import { isReverseCard } from '@/lib/reverseCard'
 import { usePreferencesStore } from '@/store/preferencesStore'
 import { addDays, formatDay, formatInterval } from '@/lib/dates'
 import { RATING_OPTIONS } from '@/lib/ratings'
-import { lessonQuery } from '@/lib/lesson'
-import { lessonTitle } from '@/lib/levels'
+import { lessonQuery, lessonsQuery, parseTagIds } from '@/lib/lesson'
+import { chosenLessonsTitle, lessonTitle } from '@/lib/levels'
+import { tagApi } from '@/api/tags'
 import { FlipCard } from '@/components/FlipCard'
 import { PageHeader } from '@/components/PageHeader'
 import { GrammarDueLink } from '@/components/GrammarDueLink'
@@ -40,7 +41,7 @@ import { UndoReviewBar } from '@/components/UndoReviewBar'
 import { useCharacterParts } from '@/lib/characters'
 import { useCharacterSheetStore } from '@/store/characterSheetStore'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Alert } from '@/components/ui/alert'
 import { Progress } from '@/components/ui/progress'
 import { PageSpinner } from '@/components/ui/spinner'
@@ -61,7 +62,17 @@ interface RatedCard {
   rating: ReviewRating
 }
 
+/**
+ * Trang Ôn tập: phiên ôn theo kế hoạch hôm nay, hoặc (?tagIds=1,2,3) chỉ các thẻ đến hạn của những bài đã chọn. Đổi
+ * giữa hai kiểu thì dựng lại phiên từ đầu (số thẻ, hoàn tác, ôn nhanh không mang sang).
+ */
 export function FlashcardPage() {
+  const [searchParams] = useSearchParams()
+  const lessonIds = parseTagIds(searchParams.get('tagIds'))
+  return <FlashcardSession key={lessonIds.join(',')} lessonIds={lessonIds} />
+}
+
+function FlashcardSession({ lessonIds }: { lessonIds: number[] }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [flipped, setFlipped] = useState(false)
@@ -70,7 +81,12 @@ export function FlashcardPage() {
   const [sessionTotal, setSessionTotal] = useState<number | null>(null)
   // Ôn thêm ngoài kế hoạch hôm nay: lấy mọi thẻ đến hạn, kể cả phần để dành cho những ngày sau.
   const [extra, setExtra] = useState(false)
-  const cardsKey = useMemo(() => [...DAILY_CARDS_KEY, extra], [extra])
+  // Ôn theo bài đã chọn: chỉ thẻ đến hạn của các bài đó, không theo kế hoạch hôm nay.
+  const lessonKey = lessonIds.join(',')
+  const lessonMode = lessonIds.length > 0
+  const { data: tags } = useQuery({ queryKey: ['tags'], queryFn: tagApi.list, enabled: lessonMode })
+  const chosen = lessonMode ? chosenLessonsTitle(tags ?? [], lessonIds) : null
+  const cardsKey = useMemo(() => [...DAILY_CARDS_KEY, extra, lessonKey], [extra, lessonKey])
   // Các thẻ đã chấm trong phiên (mới nhất ở cuối): bấm nhầm thì hoàn tác lần lượt từ thẻ cuối.
   const [ratedCards, setRatedCards] = useState<RatedCard[]>([])
   const lastRated = ratedCards.at(-1)
@@ -79,7 +95,7 @@ export function FlashcardPage() {
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: cardsKey,
-    queryFn: () => srsApi.getDailyCards({ size: 100, extra }),
+    queryFn: () => srsApi.getDailyCards({ size: 100, extra, ...(lessonMode ? { tagIds: lessonKey } : {}) }),
   })
 
   const { data: stats } = useQuery({ queryKey: STATS_KEY, queryFn: srsApi.getStats })
@@ -225,9 +241,19 @@ export function FlashcardPage() {
 
   return (
     <div>
-      <PageHeader title="Ôn tập hôm nay" subtitle="Ôn lại đúng lúc sắp quên để nhớ lâu hơn." />
+      {lessonMode ? (
+        <>
+          <PageHeader
+            title="Ôn thẻ đến hạn theo bài"
+            subtitle={chosen ? [chosen.level, chosen.title].filter(Boolean).join(' · ') : '...'}
+          />
+          <LessonModeBanner lessonsQuery={lessonsQuery(lessonIds)} count={lessonIds.length} />
+        </>
+      ) : (
+        <PageHeader title="Ôn tập hôm nay" subtitle="Ôn lại đúng lúc sắp quên để nhớ lâu hơn." />
+      )}
 
-      {plan && !extra && stats && stats.totalCardsStarted > 0 && <TodayPlan plan={plan} />}
+      {plan && !extra && !lessonMode && stats && stats.totalCardsStarted > 0 && <TodayPlan plan={plan} />}
 
       {stats && (
         <div className="mb-6 grid grid-cols-3 gap-3">
@@ -248,7 +274,7 @@ export function FlashcardPage() {
         </Link>
       )}
 
-      <GrammarDueLink className="mb-6" />
+      {!lessonMode && <GrammarDueLink className="mb-6" />}
 
       {isLoading && <PageSpinner />}
       {isError && <Alert>{extractErrorMessage(error)}</Alert>}
@@ -266,7 +292,26 @@ export function FlashcardPage() {
         <Alert className="mx-auto mb-4 max-w-xl">{extractErrorMessage(undoMutation.error)}</Alert>
       )}
 
-      {data && !current && stats?.totalCardsStarted === 0 && (
+      {data && !current && lessonMode && (
+        <EmptyState
+          icon={PartyPopper}
+          iconClassName="bg-accent-soft text-accent-dark"
+          title="Đã ôn hết thẻ đến hạn của các bài đã chọn"
+          description="Các thẻ này sẽ quay lại đúng lúc bạn sắp quên. Còn thẻ đến hạn của các bài khác thì ôn theo kế hoạch hôm nay."
+          action={
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <Link to={`/study/vocab?${lessonsQuery(lessonIds)}`} className={buttonVariants({ size: 'lg', variant: 'outline' })}>
+                <BookOpen className="h-5 w-5" /> Về các bài đã chọn
+              </Link>
+              <Link to="/flashcards" className={buttonVariants({ size: 'lg' })}>
+                <RotateCcw className="h-5 w-5" /> Ôn theo kế hoạch hôm nay
+              </Link>
+            </div>
+          }
+        />
+      )}
+
+      {data && !current && !lessonMode && stats?.totalCardsStarted === 0 && (
         <EmptyState
           icon={BrainCircuit}
           title="Chưa có từ nào trong Ôn tập"
@@ -279,7 +324,7 @@ export function FlashcardPage() {
         />
       )}
 
-      {data && !current && stats?.totalCardsStarted !== 0 && (
+      {data && !current && !lessonMode && stats?.totalCardsStarted !== 0 && (
         <EmptyState
           icon={PartyPopper}
           iconClassName="bg-accent-soft text-accent-dark"
@@ -350,7 +395,7 @@ export function FlashcardPage() {
               </div>
             )
           )}
-          {!quick && queue.length > quickSize && (
+          {!quick && !lessonMode && queue.length > quickSize && (
             <Button
               variant="outline"
               size="sm"
@@ -553,6 +598,27 @@ function GoalProgress({ plan }: { plan: DailyPlanResponse }) {
           {formatDay(plan.projectedFinish)} - {plan.onTrack ? 'kịp' : 'trễ'} so với mốc {formatDay(revisionStart)}.
         </p>
       )}
+    </div>
+  )
+}
+
+/** Đang ôn theo bài đã chọn: nói rõ phạm vi, lối về các bài đó và về phiên ôn theo kế hoạch. */
+function LessonModeBanner({ lessonsQuery: query, count }: { lessonsQuery: string; count: number }) {
+  return (
+    <div className="mb-6 flex flex-col gap-3 rounded-2xl border-2 border-secondary/40 bg-secondary-soft px-4 py-3 sm:flex-row sm:items-center">
+      <Target className="h-5 w-5 shrink-0 text-secondary-dark" strokeWidth={2.5} />
+      <p className="flex-1 text-sm font-bold text-secondary-dark">
+        Chỉ ôn thẻ đã đến hạn của {count} bài đã chọn, không theo kế hoạch hôm nay. Thẻ đến hạn của các bài khác vẫn chờ
+        ở phiên ôn chính.
+      </p>
+      <div className="flex shrink-0 gap-2">
+        <Link to={`/study/vocab?${query}`} className={buttonVariants({ size: 'sm', variant: 'outline' })}>
+          Các bài đã chọn
+        </Link>
+        <Link to="/flashcards" className={buttonVariants({ size: 'sm' })}>
+          Ôn theo kế hoạch
+        </Link>
+      </div>
     </div>
   )
 }

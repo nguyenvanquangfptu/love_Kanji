@@ -5,6 +5,8 @@ export const quizApi = {
   /** `kanjiIds`: danh sách id cách nhau bởi dấu phẩy - hỏi đúng các từ này. */
   generate: (params: {
     tagId?: number
+    /** "1,2,3": từ của các bài đã chọn. */
+    tagIds?: string
     level?: string
     size?: number
     mode?: QuizMode

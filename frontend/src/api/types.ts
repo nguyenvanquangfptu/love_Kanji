@@ -287,6 +287,8 @@ export interface AddSrsCardsResponse {
 export interface SrsTagStatusResponse {
   totalWords: number
   inReview: number
+  /** Số thẻ của bài (các bài) đã đến hạn ôn, kể cả từ mới vừa thêm. */
+  dueNow: number
 }
 
 export interface StartExamRequest {

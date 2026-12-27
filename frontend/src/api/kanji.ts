@@ -9,7 +9,8 @@ import type {
 } from './types'
 
 export const kanjiApi = {
-  search: (params: { level?: string; keyword?: string; tagId?: number; page?: number; size?: number }) =>
+  /** `tagIds` ("1,2,3"): từ của các bài đã chọn, mỗi từ một lần - bỏ qua các bộ lọc khác. */
+  search: (params: { level?: string; keyword?: string; tagId?: number; tagIds?: string; page?: number; size?: number }) =>
     apiClient.get<Page<KanjiResponse>>('/kanji', { params }).then((r) => r.data),
 
   getById: (id: number) => apiClient.get<KanjiResponse>(`/kanji/${id}`).then((r) => r.data),

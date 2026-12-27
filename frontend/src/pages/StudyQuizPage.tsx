@@ -88,7 +88,7 @@ const PRAISES = ['Chính xác!', 'Tuyệt vời!', 'Giỏi lắm!', 'Xuất sắ
 
 export function StudyQuizPage() {
   const navigate = useNavigate()
-  const { tagId, query } = useLessonParams()
+  const { tagId, tagIds, multi, query } = useLessonParams()
   // Không có tagId mà có level: trắc nghiệm tổng hợp cả cấp độ (mở từ trang Học bài).
   const { level, size } = useLevelQuizParams()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -101,7 +101,9 @@ export function StudyQuizPage() {
   const examId = searchParams.get('exam')
   // ?hardWords=1: chỉ hỏi các từ khó của người học (mở từ trang Từ khó).
   const hardWordsQuiz = !wordsQuiz && searchParams.get('hardWords') === '1'
-  const levelQuiz = !wordsQuiz && !hardWordsQuiz && tagId === null ? level : null
+  // ?tagIds=1,2,3: từ của nhiều bài đã chọn (Học bài → Chọn nhiều bài), số câu theo ?size.
+  const lessonsQuiz = !wordsQuiz && !hardWordsQuiz && multi
+  const levelQuiz = !wordsQuiz && !hardWordsQuiz && !lessonsQuiz && tagId === null ? level : null
   // Mặc định ưu tiên từ người học hay sai; ?mode=random để kiểm tra đều cả bài.
   const mode: QuizMode = searchParams.get('mode') === 'random' ? 'random' : 'adaptive'
   // ?answer=typing: hiện chữ Hán, người học tự gõ cách đọc - chọn ở hộp "Chọn kiểu trắc nghiệm" trước khi vào trang.
@@ -123,20 +125,22 @@ export function StudyQuizPage() {
   const shownAt = useRef(0)
 
   const { data: questions, isLoading, isError, error } = useQuery({
-    queryKey: ['study-quiz', tagId, levelQuiz, hardWordsQuiz, kanjiIds, size, mode, answerKind, attempt],
+    queryKey: ['study-quiz', tagId, tagIds.join(','), levelQuiz, hardWordsQuiz, kanjiIds, size, mode, answerKind, attempt],
     queryFn: () =>
       quizApi.generate({
         ...(wordsQuiz
           ? { kanjiIds, size: kanjiIds.split(',').length }
           : hardWordsQuiz
             ? { hardWords: true, size: 10 }
-            : levelQuiz
-              ? { level: levelQuiz, size }
-              : { tagId: tagId ?? undefined, size: 10 }),
+            : lessonsQuiz
+              ? { tagIds: tagIds.join(','), size }
+              : levelQuiz
+                ? { level: levelQuiz, size }
+                : { tagId: tagId ?? undefined, size: 10 }),
         mode,
         answer: answerKind,
       }),
-    enabled: wordsQuiz || hardWordsQuiz || tagId !== null || levelQuiz !== null,
+    enabled: wordsQuiz || hardWordsQuiz || lessonsQuiz || tagId !== null || levelQuiz !== null,
     staleTime: Infinity,
     gcTime: 0,
   })
@@ -270,7 +274,9 @@ export function StudyQuizPage() {
     restart()
   }
 
-  if (!wordsQuiz && !hardWordsQuiz && tagId === null && levelQuiz === null) return <Navigate to="/study" replace />
+  if (!wordsQuiz && !hardWordsQuiz && !lessonsQuiz && tagId === null && levelQuiz === null) {
+    return <Navigate to="/study" replace />
+  }
 
   // ?from=today / ?from=progress: mở từ trang Học hôm nay / Tiến bộ - xong thì quay về đó.
   const from = FROM_PAGES[searchParams.get('from') ?? '']
@@ -346,7 +352,9 @@ export function StudyQuizPage() {
                   ? 'Về danh sách từ khó'
                   : levelQuiz
                     ? 'Về trang Học bài'
-                    : 'Về bài học'
+                    : lessonsQuiz
+                      ? 'Về các bài đã chọn'
+                      : 'Về bài học'
             }
           />
         )}

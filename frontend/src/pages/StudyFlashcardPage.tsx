@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ListChecks, PartyPopper, RotateCcw, Shuffle } from 'lucide-react'
-import { kanjiApi } from '@/api/kanji'
+import { tagApi } from '@/api/tags'
 import { extractErrorMessage } from '@/api/client'
-import { lessonFullTitle } from '@/lib/levels'
+import { chosenLessonsTitle, lessonFullTitle } from '@/lib/levels'
+import { useStudyWords } from '@/lib/studyWords'
 import { useLessonParams } from '@/lib/lesson'
 import { cn, wordSizeClass } from '@/lib/utils'
 import { FlipCard } from '@/components/FlipCard'
@@ -33,20 +34,21 @@ function randomPermutation(length: number) {
 
 export function StudyFlashcardPage() {
   const quiz = useQuizStart()
-  const { tagId, name, query } = useLessonParams()
+  const { tagIds, multi, name, query } = useLessonParams()
+  const { data: tags } = useQuery({ queryKey: ['tags'], queryFn: tagApi.list, enabled: multi })
+  const chosen = multi ? chosenLessonsTitle(tags ?? [], tagIds) : null
+  const title = multi ? [chosen?.level, chosen?.title].filter(Boolean).join(' · ') : lessonFullTitle(name)
+  // Trắc nghiệm sau khi lật hết thẻ: nhiều bài thì 20 câu, một bài 10 câu như trước.
+  const quizQuery = multi ? `${query}&size=20` : query
 
   const [index, setIndex] = useState(0)
   const [flipped, setFlipped] = useState(false)
   const [finished, setFinished] = useState(false)
   const [shuffledOrder, setShuffledOrder] = useState<number[] | null>(null)
 
-  const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['study-vocab', tagId],
-    queryFn: () => kanjiApi.search({ tagId: tagId ?? undefined, size: 500 }),
-    enabled: tagId !== null,
-  })
+  const { data, isLoading, isError, error } = useStudyWords(tagIds, multi)
 
-  const words = data?.content ?? []
+  const words = data ?? []
   // Hỏi chữ Hán của cả bài một lần, khỏi gọi lại mỗi lần lật sang thẻ khác.
   const { data: characterParts } = useCharacterParts(words.map((word) => word.id))
   const order = shuffledOrder ?? words.map((_, i) => i)
@@ -101,7 +103,7 @@ export function StudyFlashcardPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [current, finished, advance, goTo, index])
 
-  if (tagId === null) return <Navigate to="/study" replace />
+  if (tagIds.length === 0) return <Navigate to="/study" replace />
 
   const exitTo = `/study/vocab?${query}`
   const progress = finished ? 100 : total > 0 ? (index / total) * 100 : 0
@@ -129,10 +131,10 @@ export function StudyFlashcardPage() {
             icon={PartyPopper}
             iconClassName="bg-accent-soft text-accent-dark"
             title="Hoàn thành bài học!"
-            description={`Bạn đã xem hết ${total} thẻ của ${lessonFullTitle(name)}. Làm bài trắc nghiệm để kiểm tra lại nhé!`}
+            description={`Bạn đã xem hết ${total} thẻ của ${title}. Làm bài trắc nghiệm để kiểm tra lại nhé!`}
             action={
               <div className="flex w-full max-w-xs flex-col gap-3">
-                <Button size="lg" onClick={() => quiz.start(`/study/quiz?${query}`)}>
+                <Button size="lg" onClick={() => quiz.start(`/study/quiz?${quizQuery}`)}>
                   <ListChecks className="h-5 w-5" /> Làm trắc nghiệm
                 </Button>
                 <Button variant="outline" onClick={() => restart(false)}>
@@ -146,7 +148,7 @@ export function StudyFlashcardPage() {
         {!finished && current && (
           <>
             <p className="mb-4 text-center text-sm font-extrabold uppercase tracking-wider text-muted-foreground">
-              {lessonFullTitle(name)}
+              {title}
             </p>
 
             <FlipCard

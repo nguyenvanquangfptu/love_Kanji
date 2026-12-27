@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { BrainCircuit, CheckCircle2, Plus } from 'lucide-react'
+import { BrainCircuit, CheckCircle2, Plus, RotateCcw } from 'lucide-react'
 import { srsApi } from '@/api/srs'
 import { extractErrorMessage } from '@/api/client'
 import { describeAddResult, useAddToReview } from '@/lib/review'
@@ -9,16 +9,30 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 
-/** Trạng thái Ôn tập (SRS) của một bài: bao nhiêu từ đã vào lịch ôn, kèm nút đưa cả bài vào. */
-export function LessonReviewCard({ tagId, wordIds }: { tagId: number; wordIds: number[] }) {
+/**
+ * Trạng thái Ôn tập (SRS) của một bài hay nhiều bài đã chọn: bao nhiêu từ đã vào lịch ôn, nút đưa các từ còn lại vào,
+ * và nút ôn riêng các thẻ đã đến hạn của các bài này ({@code lessonsQuery}: ?tagIds=... của chúng).
+ */
+export function LessonReviewCard({
+  tagIds,
+  wordIds,
+  lessonsQuery,
+  multi,
+}: {
+  tagIds: number[]
+  wordIds: number[]
+  lessonsQuery: string
+  multi: boolean
+}) {
   const { data: status } = useQuery({
-    queryKey: ['srs', 'tag-status', tagId],
-    queryFn: () => srsApi.getTagStatus(tagId),
+    queryKey: ['srs', 'tag-status', tagIds.join(',')],
+    queryFn: () => srsApi.getLessonsStatus(tagIds),
   })
   const addToReview = useAddToReview()
 
   const total = status?.totalWords ?? 0
   const inReview = status?.inReview ?? 0
+  const dueNow = status?.dueNow ?? 0
   const allInReview = status !== undefined && total > 0 && inReview >= total
 
   return (
@@ -35,6 +49,7 @@ export function LessonReviewCard({ tagId, wordIds }: { tagId: number; wordIds: n
               : allInReview
                 ? `Cả ${total} từ đã nằm trong lịch ôn`
                 : `${inReview}/${total} từ đã có trong lịch ôn`}
+            {status && dueNow > 0 && ` · ${dueNow} thẻ đến hạn`}
           </p>
         </div>
       </div>
@@ -63,13 +78,21 @@ export function LessonReviewCard({ tagId, wordIds }: { tagId: number; wordIds: n
               ? 'Đang thêm...'
               : inReview > 0
                 ? `Thêm ${total - inReview} từ còn lại vào Ôn tập`
-                : 'Thêm bài vào Ôn tập'}
+                : multi
+                  ? `Thêm ${total} từ vào Ôn tập`
+                  : 'Thêm bài vào Ôn tập'}
           </Button>
         )}
-        {inReview > 0 && (
-          <Link to="/flashcards" className={cn(buttonVariants({ variant: 'outline' }), 'sm:flex-1')}>
-            Ôn tập ngay
+        {dueNow > 0 ? (
+          <Link to={`/flashcards?${lessonsQuery}`} className={cn(buttonVariants({ variant: 'outline' }), 'sm:flex-1')}>
+            <RotateCcw className="h-5 w-5" /> Ôn {dueNow} thẻ đến hạn {multi ? 'của các bài này' : 'của bài này'}
           </Link>
+        ) : (
+          inReview > 0 && (
+            <Link to="/flashcards" className={cn(buttonVariants({ variant: 'outline' }), 'sm:flex-1')}>
+              Ôn tập ngay
+            </Link>
+          )
         )}
       </div>
     </Card>
