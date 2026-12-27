@@ -13,11 +13,14 @@ import java.util.Map;
  * @param cards      thẻ ôn tập theo kanjiId (chỉ những từ đã có trong lịch ôn)
  * @param words      lượt trả lời theo kanjiId (chỉ những từ đã từng trả lời)
  * @param directions lượt trả lời trắc nghiệm của người học theo từng hướng hỏi, trên mọi từ, trong 30 ngày gần đây
+ * @param statuses   vòng sửa từ sai theo kanjiId (chỉ những từ có trả lời trong {@link MistakeTracker#HISTORY_DAYS}
+ *                   ngày gần đây)
  */
 public record LearnerHistory(LocalDateTime now,
                              Map<Long, UserKanjiSrs> cards,
                              Map<Long, WordHistory> words,
-                             Map<QuizDirection, Tally> directions) {
+                             Map<QuizDirection, Tally> directions,
+                             Map<Long, MistakeTracker.Status> statuses) {
 
     /** Số lần trả lời và số lần sai. */
     public record Tally(long answers, long errors) {
@@ -25,14 +28,14 @@ public record LearnerHistory(LocalDateTime now,
     }
 
     /**
-     * @param byDirection  lượt trả lời trắc nghiệm theo từng hướng hỏi
-     * @param recentErrors số lần sai gần đây, tính cả "Quên" khi lật thẻ
+     * @param byDirection    lượt trả lời trắc nghiệm theo từng hướng hỏi
+     * @param lastAnsweredAt lần trả lời gần nhất (mọi nơi: lật thẻ, trắc nghiệm, bài thi)
      */
-    public record WordHistory(Map<QuizDirection, Tally> byDirection, long recentErrors) {
+    public record WordHistory(Map<QuizDirection, Tally> byDirection, LocalDateTime lastAnsweredAt) {
     }
 
     public static LearnerHistory empty(LocalDateTime now) {
-        return new LearnerHistory(now, Map.of(), Map.of(), Map.of());
+        return new LearnerHistory(now, Map.of(), Map.of(), Map.of(), Map.of());
     }
 
     /** Thẻ ôn tập của từ, null nếu từ chưa có trong lịch ôn. */
@@ -40,14 +43,24 @@ public record LearnerHistory(LocalDateTime now,
         return cards.get(kanjiId);
     }
 
-    /** Đã từng gặp: có trong lịch ôn hoặc đã từng trả lời. */
-    public boolean seen(Long kanjiId) {
-        return cards.containsKey(kanjiId) || words.containsKey(kanjiId);
+    /** Chưa từng trả lời lần nào - kể cả từ đã thêm vào Ôn tập mà chưa ôn. */
+    public boolean isNew(Long kanjiId) {
+        UserKanjiSrs card = cards.get(kanjiId);
+        return !words.containsKey(kanjiId) && (card == null || card.getLastReviewedAt() == null);
     }
 
-    public long recentErrors(Long kanjiId) {
+    /** Lần gặp gần nhất: theo lịch sử trả lời, không có thì theo lần ôn của thẻ; null nếu chưa từng. */
+    public LocalDateTime lastAnsweredAt(Long kanjiId) {
         WordHistory word = words.get(kanjiId);
-        return word == null ? 0 : word.recentErrors();
+        if (word != null && word.lastAnsweredAt() != null) {
+            return word.lastAnsweredAt();
+        }
+        UserKanjiSrs card = cards.get(kanjiId);
+        return card == null ? null : card.getLastReviewedAt();
+    }
+
+    public MistakeTracker.Status status(Long kanjiId) {
+        return statuses.getOrDefault(kanjiId, MistakeTracker.Status.NONE);
     }
 
     public Tally tally(Long kanjiId, QuizDirection direction) {

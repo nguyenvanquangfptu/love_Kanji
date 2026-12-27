@@ -26,9 +26,14 @@ public class QuizController {
     private final QuizAnswerService quizAnswerService;
 
     @Operation(summary = "Sinh bộ câu hỏi trắc nghiệm từ danh sách từ vựng lọc theo tag và/hoặc cấp độ JLPT",
-            description = "mode=adaptive (mặc định): khoảng 60% từ đang yếu, 25% từ chưa gặp, 15% từ đã thuộc, hướng hỏi "
-                    + "nghiêng về chiều người học hay sai. mode=random: chọn từ và hướng hỏi ngẫu nhiên đều. "
-                    + "hardWords=true: chỉ lấy từ khó của người học (bỏ qua tagId/level). "
+            description = "Chọn từ theo vòng sửa từ sai: từ đang sửa (sai gần đây, chưa nhớ lại đủ 3 ngày), từ mới (chưa "
+                    + "từng trả lời, lấy theo thứ tự bài) và từ ôn lại; từ cứng đầu (sai ở 3 ngày) và từ đã xong phần "
+                    + "hôm nay thì nghỉ - hết từ để hỏi thì trả 400. mode=adaptive (mặc định, cân bằng): 30% đang sửa, "
+                    + "50% mới, 20% ôn lại. mode=new (học từ mới): 15% / 70% / 15%. mode=fix (sửa từ sai): 70% / 15% / "
+                    + "15%. Hướng hỏi nghiêng về chiều người học hay sai. mode=random: chọn từ và hướng hỏi ngẫu nhiên "
+                    + "đều, không bỏ từ nào. Mỗi câu có group (vì sao được chọn) và retryAllowed (sai thì được hỏi lại "
+                    + "một lần trong lượt mà không quá 5 lần trả lời từ đó trong ngày). "
+                    + "hardWords=true: chỉ lấy từ khó của người học, kể cả từ cứng đầu (bỏ qua tagId/level). "
                     + "kanjiIds=1,2,3: hỏi đúng các từ này, vd. các từ làm sai trong một bài thi (bỏ qua các bộ lọc khác). "
                     + "tagIds=1,2,3: từ của các bài đã chọn (tối đa " + LessonSelection.MAX_LESSONS + " bài). "
                     + "answer=typing: hiện chữ Hán, người học tự gõ cách đọc (chỉ từ có chữ Hán; không gửi cách đọc trước). "

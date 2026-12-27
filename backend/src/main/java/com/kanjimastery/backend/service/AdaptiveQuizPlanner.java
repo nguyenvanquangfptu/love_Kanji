@@ -2,111 +2,133 @@ package com.kanjimastery.backend.service;
 
 import com.kanjimastery.backend.model.QuizDirection;
 import com.kanjimastery.backend.model.Kanji;
+import com.kanjimastery.backend.model.QuizWordGroup;
 import com.kanjimastery.backend.model.UserKanjiSrs;
 import com.kanjimastery.backend.service.LearnerHistory.Tally;
+import com.kanjimastery.backend.service.MistakeTracker.Stage;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.function.ToDoubleFunction;
 import java.util.random.RandomGenerator;
-import java.util.stream.IntStream;
 
 import static com.kanjimastery.backend.model.QuizDirection.KANJI_TO_READING;
 import static com.kanjimastery.backend.model.QuizDirection.READING_TO_KANJI;
 
 /**
- * Chọn từ và hướng hỏi cho trắc nghiệm theo {@link LearnerHistory} thay vì ngẫu nhiên đều. Bài trắc nghiệm gồm
- * khoảng 60% từ đang yếu, 25% từ chưa gặp và 15% từ đã thuộc để kiểm tra lại; nhóm nào thiếu thì lấy bù từ các từ
- * còn lại (từ yếu vẫn nặng ký hơn). Trong mỗi nhóm vẫn bốc ngẫu nhiên nên làm lại không ra y hệt bài cũ.
- * Người chưa có lịch sử thì mọi từ đều "chưa gặp" - giống hệt chọn ngẫu nhiên.
+ * Chọn từ và hướng hỏi cho trắc nghiệm theo {@link LearnerHistory} thay vì ngẫu nhiên đều. Từ chia ba nhóm: đang sửa
+ * (vòng sửa từ sai của {@link MistakeTracker}, hôm nay chưa xong), từ mới (chưa từng trả lời) và ôn lại (đã gặp); từ
+ * cứng đầu và từ đang sửa đã xong phần hôm nay thì nghỉ. Mỗi chế độ ({@link Mix}) chia lượt theo tỉ lệ riêng, nhóm nào
+ * thiếu thì bù bằng nhóm khác theo thứ tự của chế độ đó.
+ * <ul>
+ *   <li>Đang sửa: từ chưa hỏi hôm nay trước, rồi từ lâu chưa gặp nhất - các từ sai được xoay vòng.</li>
+ *   <li>Từ mới: giữ thứ tự của pool (trắc nghiệm theo bài xếp pool theo thứ tự bài).</li>
+ *   <li>Ôn lại: thẻ đến hạn (quá hạn nhiều nhất) trước, rồi từ lâu chưa gặp nhất.</li>
+ * </ul>
+ * Cùng hạng thì bốc ngẫu nhiên; thứ tự câu trong lượt luôn được xáo. Người chưa có lịch sử thì mọi từ đều là từ mới.
  */
 final class AdaptiveQuizPlanner {
 
-    static final double WEAK_SHARE = 0.60;
-    static final double NEW_SHARE = 0.25;
-    static final BigDecimal LOW_EASINESS = new BigDecimal("2.0");
-    /** Trần cho phần trọng số do quá hạn, để một thẻ bỏ quên lâu không lấn át mọi từ khác. */
-    static final double MAX_OVERDUE_WEIGHT = 5;
     /** Từ còn ít lượt hỏi theo một hướng thì dựa thêm vào tỉ lệ sai chung của người học, tính như chừng này lượt. */
     static final double DIRECTION_PRIOR = 2;
     /** Hướng ít sai vẫn thỉnh thoảng được hỏi. */
     static final double DIRECTION_FLOOR = 0.1;
 
-    enum Group {
-        /** Đến hạn ôn, sai gần đây hoặc độ dễ (EF) thấp. */
-        WEAK,
-        /** Chưa từng gặp: không có trong lịch ôn và chưa từng trả lời. */
-        NEW,
-        /** Đã thuộc (khoảng ôn từ 21 ngày), chưa đến hạn. */
-        CHECK,
-        /** Đã gặp, không yếu cũng chưa thuộc. */
-        OTHER
+    /** Cách chia một lượt: phần từ đang sửa, phần từ mới, còn lại là ôn lại; nhóm thiếu thì bù theo {@code fillOrder}. */
+    enum Mix {
+        /** Cân bằng (mặc định): 20 câu = 6 đang sửa + 10 mới + 4 ôn lại. */
+        BALANCED(0.30, 0.50, List.of(QuizWordGroup.NEW, QuizWordGroup.REVIEW, QuizWordGroup.FIXING)),
+        /** Học từ mới: 20 câu = 3 đang sửa + 14 mới + 3 ôn lại. */
+        NEW_WORDS(0.15, 0.70, List.of(QuizWordGroup.NEW, QuizWordGroup.REVIEW, QuizWordGroup.FIXING)),
+        /** Sửa từ sai: 20 câu = 14 đang sửa + 3 mới + 3 ôn lại. */
+        FIX_MISTAKES(0.70, 0.15, List.of(QuizWordGroup.FIXING, QuizWordGroup.REVIEW, QuizWordGroup.NEW));
+
+        private final double fixingShare;
+        private final double newShare;
+        private final List<QuizWordGroup> fillOrder;
+
+        Mix(double fixingShare, double newShare, List<QuizWordGroup> fillOrder) {
+            this.fixingShare = fixingShare;
+            this.newShare = newShare;
+            this.fillOrder = fillOrder;
+        }
+
+        Map<QuizWordGroup, Integer> quotas(int target) {
+            int fixing = (int) Math.round(target * fixingShare);
+            int fresh = (int) Math.round(target * newShare);
+            Map<QuizWordGroup, Integer> quotas = new EnumMap<>(QuizWordGroup.class);
+            quotas.put(QuizWordGroup.FIXING, fixing);
+            quotas.put(QuizWordGroup.NEW, fresh);
+            quotas.put(QuizWordGroup.REVIEW, Math.max(target - fixing - fresh, 0));
+            return quotas;
+        }
+    }
+
+    /** Một từ được chọn và nhóm của nó (giao diện ghi "Từ mới"/"Đang sửa" lên câu hỏi). */
+    record Pick(Kanji kanji, QuizWordGroup group) {
     }
 
     private AdaptiveQuizPlanner() {
     }
 
-    static Group group(Kanji kanji, LearnerHistory history) {
-        Long id = kanji.getId();
-        if (!history.seen(id)) {
-            return Group.NEW;
-        }
-        UserKanjiSrs card = history.card(id);
-        boolean due = card != null && !card.getNextReviewAt().isAfter(history.now());
-        boolean lowEasiness = card != null && card.getEasinessFactor().compareTo(LOW_EASINESS) < 0;
-        if (due || lowEasiness || history.recentErrors(id) > 0) {
-            return Group.WEAK;
-        }
-        return card != null && card.getReviewIntervalDays() >= SrsService.MASTERED_INTERVAL_DAYS_THRESHOLD
-                ? Group.CHECK
-                : Group.OTHER;
+    /** Nghỉ hôm nay: từ cứng đầu (luyện ở trang Từ khó), hoặc đang sửa mà đã xong phần hôm nay. */
+    static boolean resting(Kanji kanji, LearnerHistory history) {
+        MistakeTracker.Status status = history.status(kanji.getId());
+        return status.stage() == Stage.STUBBORN || status.stage() == Stage.FIXING && status.doneToday();
     }
 
-    /** {@code 1 + tỉ lệ quá hạn (tối đa 5) + 2 × số lần sai gần đây + 1 nếu EF thấp} cho từ yếu; 1 cho từ khác. */
-    static double weight(Kanji kanji, LearnerHistory history) {
-        if (group(kanji, history) != Group.WEAK) {
-            return 1;
+    /** Nhóm của một từ - gọi sau khi đã bỏ các từ đang nghỉ ({@link #resting}). */
+    static QuizWordGroup group(Kanji kanji, LearnerHistory history) {
+        if (history.status(kanji.getId()).stage() != Stage.NORMAL) {
+            return QuizWordGroup.FIXING;
         }
-        double weight = 1 + 2.0 * history.recentErrors(kanji.getId());
-        UserKanjiSrs card = history.card(kanji.getId());
-        if (card != null) {
-            weight += Math.min(DailySessionOrder.overdueRatio(card, history.now()), MAX_OVERDUE_WEIGHT);
-            if (card.getEasinessFactor().compareTo(LOW_EASINESS) < 0) {
-                weight += 1;
+        return history.isNew(kanji.getId()) ? QuizWordGroup.NEW : QuizWordGroup.REVIEW;
+    }
+
+    /** Tối đa {@code count} từ của {@code pool} theo cách chia {@code mix}; ít hơn nếu không đủ từ không nghỉ. */
+    static List<Pick> selectWords(List<Kanji> pool, int count, LearnerHistory history, Mix mix, RandomGenerator random) {
+        Map<QuizWordGroup, List<Kanji>> groups = new EnumMap<>(QuizWordGroup.class);
+        for (QuizWordGroup group : QuizWordGroup.values()) {
+            groups.put(group, new ArrayList<>());
+        }
+        for (Kanji kanji : pool) {
+            if (!resting(kanji, history)) {
+                groups.get(group(kanji, history)).add(kanji);
             }
         }
-        return weight;
+        groups.put(QuizWordGroup.FIXING, ordered(groups.get(QuizWordGroup.FIXING), fixingOrder(history), random));
+        groups.put(QuizWordGroup.REVIEW, ordered(groups.get(QuizWordGroup.REVIEW), reviewOrder(history), random));
+
+        int available = groups.values().stream().mapToInt(List::size).sum();
+        int target = Math.min(count, available);
+        Map<QuizWordGroup, Integer> taken = new EnumMap<>(QuizWordGroup.class);
+        List<Pick> chosen = new ArrayList<>(target);
+        mix.quotas(target).forEach((group, quota) -> {
+            List<Kanji> words = groups.get(group);
+            int take = Math.min(quota, words.size());
+            words.subList(0, take).forEach(kanji -> chosen.add(new Pick(kanji, group)));
+            taken.put(group, take);
+        });
+        for (QuizWordGroup group : mix.fillOrder) {
+            List<Kanji> words = groups.get(group);
+            for (int i = taken.get(group); i < words.size() && chosen.size() < target; i++) {
+                chosen.add(new Pick(words.get(i), group));
+            }
+        }
+        Collections.shuffle(chosen, random);
+        return chosen;
     }
 
-    static List<Kanji> selectWords(List<Kanji> pool, int count, LearnerHistory history, RandomGenerator random) {
-        int target = Math.min(count, pool.size());
-        Map<Group, List<Kanji>> groups = new EnumMap<>(Group.class);
-        for (Kanji kanji : pool) {
-            groups.computeIfAbsent(group(kanji, history), g -> new ArrayList<>()).add(kanji);
-        }
-
-        int weakQuota = (int) Math.round(target * WEAK_SHARE);
-        int newQuota = (int) Math.round(target * NEW_SHARE);
-        int checkQuota = target - weakQuota - newQuota;
-        ToDoubleFunction<Kanji> weight = kanji -> weight(kanji, history);
-
-        List<Kanji> chosen = new ArrayList<>(target);
-        chosen.addAll(sample(groups.getOrDefault(Group.WEAK, List.of()), weakQuota, weight, random));
-        chosen.addAll(sample(groups.getOrDefault(Group.NEW, List.of()), newQuota, kanji -> 1, random));
-        chosen.addAll(sample(groups.getOrDefault(Group.CHECK, List.of()), checkQuota, kanji -> 1, random));
-        if (chosen.size() < target) {
-            Set<Long> taken = new HashSet<>();
-            chosen.forEach(kanji -> taken.add(kanji.getId()));
-            List<Kanji> rest = pool.stream().filter(kanji -> !taken.contains(kanji.getId())).toList();
-            chosen.addAll(sample(rest, target - chosen.size(), weight, random));
-        }
+    /**
+     * Luyện riêng các từ người học tự chọn (trang Từ khó): không bỏ từ nào; từ chưa hỏi hôm nay trước, rồi từ lâu chưa
+     * gặp nhất.
+     */
+    static List<Kanji> selectForPractice(List<Kanji> pool, int count, LearnerHistory history, RandomGenerator random) {
+        List<Kanji> ordered = ordered(pool, fixingOrder(history), random);
+        List<Kanji> chosen = new ArrayList<>(ordered.subList(0, Math.min(count, ordered.size())));
         Collections.shuffle(chosen, random);
         return chosen;
     }
@@ -128,23 +150,34 @@ final class AdaptiveQuizPlanner {
         return (word.errors() + DIRECTION_PRIOR * learnerErrorRate) / (word.answers() + DIRECTION_PRIOR) + DIRECTION_FLOOR;
     }
 
-    /**
-     * Bốc {@code k} phần tử không lặp lại, phần tử nặng ký hơn dễ được chọn hơn (Efraimidis-Spirakis:
-     * mỗi phần tử nhận khoá {@code ln(u) / trọng số} với u ngẫu nhiên trong (0, 1], lấy k khoá lớn nhất).
-     */
-    static <T> List<T> sample(List<T> items, int k, ToDoubleFunction<T> weight, RandomGenerator random) {
-        if (k <= 0 || items.isEmpty()) {
-            return List.of();
+    /** Mức gấp ôn của thẻ: 0 nếu chưa đến hạn (hoặc chưa có thẻ), đến hạn thì 1 + tỉ lệ quá hạn. */
+    static double urgency(Kanji kanji, LearnerHistory history) {
+        UserKanjiSrs card = history.card(kanji.getId());
+        if (card == null || card.getNextReviewAt().isAfter(history.now())) {
+            return 0;
         }
-        double[] keys = new double[items.size()];
-        for (int i = 0; i < keys.length; i++) {
-            keys[i] = Math.log(1 - random.nextDouble()) / weight.applyAsDouble(items.get(i));
-        }
-        return IntStream.range(0, keys.length)
-                .boxed()
-                .sorted(Comparator.comparingDouble((Integer i) -> keys[i]).reversed())
-                .limit(k)
-                .map(items::get)
-                .toList();
+        return 1 + DailySessionOrder.overdueRatio(card, history.now());
+    }
+
+    /** Từ chưa hỏi hôm nay trước, rồi từ lâu chưa gặp nhất. */
+    private static Comparator<Kanji> fixingOrder(LearnerHistory history) {
+        return Comparator.comparing((Kanji kanji) -> history.status(kanji.getId()).answersToday() > 0)
+                .thenComparing(kanji -> history.lastAnsweredAt(kanji.getId()),
+                        Comparator.nullsFirst(Comparator.naturalOrder()));
+    }
+
+    /** Thẻ đến hạn (quá hạn nhiều nhất) trước, rồi từ lâu chưa gặp nhất. */
+    private static Comparator<Kanji> reviewOrder(LearnerHistory history) {
+        return Comparator.comparingDouble((Kanji kanji) -> urgency(kanji, history)).reversed()
+                .thenComparing(kanji -> history.lastAnsweredAt(kanji.getId()),
+                        Comparator.nullsFirst(Comparator.naturalOrder()));
+    }
+
+    /** Xếp theo {@code order}; cùng hạng thì ngẫu nhiên (xáo trước rồi mới xếp - List.sort giữ nguyên thứ tự cùng hạng). */
+    private static List<Kanji> ordered(List<Kanji> words, Comparator<Kanji> order, RandomGenerator random) {
+        List<Kanji> ordered = new ArrayList<>(words);
+        Collections.shuffle(ordered, random);
+        ordered.sort(order);
+        return ordered;
     }
 }

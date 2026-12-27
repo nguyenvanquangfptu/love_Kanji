@@ -13,6 +13,7 @@ import com.kanjimastery.backend.repository.ReviewLogRepository.DirectionStats;
 import com.kanjimastery.backend.repository.ReviewLogRepository.FirstReviewOutcome;
 import com.kanjimastery.backend.repository.ReviewLogRepository.QuizMistake;
 import com.kanjimastery.backend.repository.ReviewLogRepository.ResponseTimeStats;
+import com.kanjimastery.backend.repository.ReviewLogRepository.WordAnswer;
 import com.kanjimastery.backend.repository.ReviewLogRepository.WordDirectionStats;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -109,7 +110,7 @@ class ReviewLogRepositoryIT extends AbstractIntegrationTest {
     }
 
     @Test
-    void wordDirectionStats_shouldCountAnswersMistakesAndRecentMistakesPerDirection() {
+    void wordDirectionStats_shouldCountAnswersAndMistakesPerDirection_withTheLatestAnswer() {
         LocalDateTime now = LocalDateTime.now();
         save(now.minusDays(20), ReviewSource.QUIZ, DIRECTION, false, 1_000);
         save(now.minusDays(1), ReviewSource.QUIZ, DIRECTION, true, 1_000);
@@ -117,16 +118,57 @@ class ReviewLogRepositoryIT extends AbstractIntegrationTest {
         save(now.minusHours(1), ReviewSource.FLASHCARD, null, false, null);
 
         Map<String, WordDirectionStats> byDirection = reviewLogRepository
-                .wordDirectionStats(userId, List.of(kanjiId), now.minusDays(14)).stream()
+                .wordDirectionStats(userId, List.of(kanjiId)).stream()
                 .collect(Collectors.toMap(row -> String.valueOf(row.getDirection()), Function.identity()));
 
         assertThat(byDirection).containsOnlyKeys(DIRECTION.name(), QuizDirection.READING_TO_KANJI.name(), "null");
-        assertThat(byDirection.get(DIRECTION.name())).extracting(
-                WordDirectionStats::getAnswers, WordDirectionStats::getErrors, WordDirectionStats::getRecentErrors)
-                .containsExactly(2L, 1L, 0L);
-        assertThat(byDirection.get(QuizDirection.READING_TO_KANJI.name()).getRecentErrors()).isEqualTo(1);
-        assertThat(byDirection.get("null").getRecentErrors()).isEqualTo(1);
+        assertThat(byDirection.get(DIRECTION.name()))
+                .extracting(WordDirectionStats::getAnswers, WordDirectionStats::getErrors)
+                .containsExactly(2L, 1L);
+        assertThat(byDirection.get(DIRECTION.name()).getLastAnsweredAt())
+                .isCloseTo(now.minusDays(1), within(1, ChronoUnit.SECONDS));
+        assertThat(byDirection.get("null").getLastAnsweredAt()).isCloseTo(now.minusHours(1), within(1, ChronoUnit.SECONDS));
         assertThat(byDirection.values()).allSatisfy(row -> assertThat(row.getKanjiId()).isEqualTo(kanjiId));
+    }
+
+    @Test
+    void answersSince_shouldListQuizAndFlashcardAnswersOfTheWords_byWordThenTime() {
+        LocalDateTime now = LocalDateTime.now();
+        Long other = otherKanji("答");
+        Long notAsked = otherKanji("問");
+        save(now.minusDays(70), ReviewSource.QUIZ, DIRECTION, false, 1_000);   // trước mốc
+        save(now.minusDays(1), ReviewSource.FLASHCARD, null, true, null);
+        save(now.minusDays(3), ReviewSource.QUIZ, DIRECTION, false, 1_000);
+        save(now.minusDays(2), ReviewSource.EXAM, DIRECTION, false, null);     // bài thi không tính
+        saveAnswerOf(other, now.minusDays(2), ReviewSource.QUIZ, true);
+        saveAnswerOf(notAsked, now.minusDays(2), ReviewSource.QUIZ, false);
+
+        List<WordAnswer> answers = reviewLogRepository.answersSince(userId, List.of(kanjiId, other), now.minusDays(60),
+                List.of(ReviewSource.QUIZ, ReviewSource.FLASHCARD));
+
+        assertThat(answers).extracting(WordAnswer::getKanjiId, WordAnswer::getCorrect)
+                .containsExactly(tuple(kanjiId, false), tuple(kanjiId, true), tuple(other, true));
+        assertThat(answers.get(0).getReviewedAt()).isCloseTo(now.minusDays(3), within(1, ChronoUnit.SECONDS));
+    }
+
+    @Test
+    void answersOfMissedWordsSince_shouldListEveryAnswerOfTheWordsMissedSinceThen() {
+        LocalDateTime now = LocalDateTime.now();
+        Long neverMissed = otherKanji("答");
+        Long missedLongAgo = otherKanji("問");
+        save(now.minusDays(5), ReviewSource.QUIZ, DIRECTION, true, 1_000);
+        save(now.minusDays(4), ReviewSource.FLASHCARD, null, false, null);
+        saveAnswerOf(neverMissed, now.minusDays(2), ReviewSource.QUIZ, true);
+        saveAnswerOf(missedLongAgo, now.minusDays(90), ReviewSource.QUIZ, false);
+        saveAnswerOf(missedLongAgo, now.minusDays(1), ReviewSource.QUIZ, true);
+        // Sai trong bài thi không đưa từ vào vòng sửa từ sai.
+        saveAnswerOf(neverMissed, now.minusDays(1), ReviewSource.EXAM, false);
+
+        List<WordAnswer> answers = reviewLogRepository.answersOfMissedWordsSince(userId, now.minusDays(60),
+                List.of(ReviewSource.QUIZ, ReviewSource.FLASHCARD));
+
+        assertThat(answers).extracting(WordAnswer::getKanjiId, WordAnswer::getCorrect)
+                .containsExactly(tuple(kanjiId, true), tuple(kanjiId, false));
     }
 
     @Test
@@ -306,6 +348,20 @@ class ReviewLogRepositoryIT extends AbstractIntegrationTest {
 
     private void saveReview(Long kanji, LocalDateTime at, CardState stateBefore, ReviewRating rating, boolean scheduled) {
         saveReview(kanji, at, stateBefore, rating, scheduled, null);
+    }
+
+    private void saveAnswerOf(Long kanji, LocalDateTime at, ReviewSource source, boolean correct) {
+        reviewLogRepository.save(ReviewLog.builder()
+                .userId(userId)
+                .kanjiId(kanji)
+                .source(source)
+                .direction(source == ReviewSource.FLASHCARD ? null : DIRECTION)
+                .correct(correct)
+                .rating(correct ? ReviewRating.GOOD : ReviewRating.AGAIN)
+                .stateBefore(CardState.NEW)
+                .scheduled(false)
+                .reviewedAt(at)
+                .build());
     }
 
     private void saveReview(Long kanji, LocalDateTime at, CardState stateBefore, ReviewRating rating, boolean scheduled,

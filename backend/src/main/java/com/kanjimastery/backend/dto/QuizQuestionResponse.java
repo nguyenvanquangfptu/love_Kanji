@@ -1,6 +1,7 @@
 package com.kanjimastery.backend.dto;
 
 import com.kanjimastery.backend.model.QuizDirection;
+import com.kanjimastery.backend.model.QuizWordGroup;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -39,4 +40,8 @@ public class QuizQuestionResponse {
     /** Khi {@link #personalTrap} là cách viết của một từ có thật: cách đọc và nghĩa của từ đó, để so sánh. */
     private String personalTrapReading;
     private String personalTrapMeaning;
+    /** Vì sao từ này được chọn (chế độ tự chọn từ); null khi chọn ngẫu nhiên hoặc theo danh sách người học chọn. */
+    private QuizWordGroup group;
+    /** Sai câu này thì được hỏi lại một lần trong lượt - từ chưa gần tới giới hạn số lần trả lời mỗi ngày. */
+    private boolean retryAllowed;
 }

@@ -7,7 +7,10 @@ import com.kanjimastery.backend.dto.QuizQuestionResponse;
 import com.kanjimastery.backend.exception.BadRequestException;
 import com.kanjimastery.backend.exception.TooManyRequestsException;
 import com.kanjimastery.backend.model.Kanji;
+import com.kanjimastery.backend.model.QuizWordGroup;
 import com.kanjimastery.backend.repository.KanjiRepository;
+import com.kanjimastery.backend.service.AdaptiveQuizPlanner.Mix;
+import com.kanjimastery.backend.service.AdaptiveQuizPlanner.Pick;
 import com.kanjimastery.backend.service.LearnerHistoryService.PastMistake;
 import com.kanjimastery.backend.service.QuestionBuilder.BuiltQuestion;
 import com.kanjimastery.backend.service.QuestionBuilder.PlannedQuestion;
@@ -21,6 +24,7 @@ import org.springframework.util.StringUtils;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -38,6 +42,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.random.RandomGenerator;
+import java.util.stream.Collectors;
 
 import static com.kanjimastery.backend.model.QuizDirection.CLOZE;
 import static com.kanjimastery.backend.model.QuizDirection.KANJI_TO_READING;
@@ -49,8 +54,10 @@ import static com.kanjimastery.backend.model.QuizDirection.TYPE_READING;
 /**
  * Sinh bộ câu hỏi trắc nghiệm ôn tập (kết quả từng câu được ghi qua {@link QuizAnswerService}) từ
  * danh sách từ vựng đã lọc theo tag (một bài) hoặc cấp độ (cả cấp độ), từ khó của người học, hoặc một danh sách từ
- * cho trước (các từ làm sai trong một bài thi). Mặc định chọn từ và hướng hỏi theo điểm yếu
- * của người học ({@link AdaptiveQuizPlanner}); chế độ {@link #MODE_RANDOM} chọn ngẫu nhiên đều để kiểm tra cả bài.
+ * cho trước (các từ làm sai trong một bài thi). Mặc định chọn từ theo vòng sửa từ sai và hướng hỏi theo điểm yếu
+ * của người học ({@link AdaptiveQuizPlanner}), chia lượt theo chế độ: {@link #MODE_ADAPTIVE} (cân bằng),
+ * {@link #MODE_NEW} (học từ mới), {@link #MODE_FIX} (sửa từ sai); chế độ {@link #MODE_RANDOM} chọn ngẫu nhiên đều để
+ * kiểm tra cả bài.
  * Câu hỏi có câu ví dụ theo kiểu đề JLPT khi đã sinh được câu ví dụ cho từ đó (AI sinh thêm khi thiếu); cách dựng
  * câu hỏi và đáp án nhiễu dùng chung với câu thi ({@link QuestionBuilder}).
  */
@@ -59,8 +66,16 @@ import static com.kanjimastery.backend.model.QuizDirection.TYPE_READING;
 @RequiredArgsConstructor
 public class QuizService {
 
+    /** Cân bằng: 20 câu = 6 từ đang sửa + 10 từ mới + 4 từ ôn lại. */
     public static final String MODE_ADAPTIVE = "adaptive";
+    /** Học từ mới: 3 + 14 + 3. */
+    public static final String MODE_NEW = "new";
+    /** Sửa từ sai: 14 + 3 + 3. */
+    public static final String MODE_FIX = "fix";
     public static final String MODE_RANDOM = "random";
+    /** Chế độ tự chọn từ mà mọi từ đều đang nghỉ (đã xong phần hôm nay hoặc đang ở trang Từ khó). */
+    static final String NOTHING_LEFT_TODAY = "Hôm nay các từ này đã luyện đủ: từ đang sửa đã xong phần hôm nay, "
+            + "từ cứng đầu thì luyện ở trang Từ khó. Chọn \"Ngẫu nhiên\" nếu vẫn muốn làm tiếp.";
     /** Kiểu trả lời: chọn trong 4 đáp án, tự gõ cách đọc, hoặc chọn từ điền vào chỗ trống của câu ví dụ. */
     public static final String ANSWER_CHOICE = "choice";
     public static final String ANSWER_TYPING = "typing";
@@ -138,11 +153,16 @@ public class QuizService {
                     + ANSWER_CLOZE + " hoặc " + ANSWER_LISTENING);
         };
         boolean typing = fixedDirection == TYPE_READING;
-        boolean adaptive = switch (mode == null ? MODE_ADAPTIVE : mode) {
-            case MODE_ADAPTIVE -> true;
-            case MODE_RANDOM -> false;
-            default -> throw new BadRequestException("mode phải là " + MODE_ADAPTIVE + " hoặc " + MODE_RANDOM);
+        // null = chọn ngẫu nhiên đều.
+        Mix mix = switch (mode == null ? MODE_ADAPTIVE : mode) {
+            case MODE_ADAPTIVE -> Mix.BALANCED;
+            case MODE_NEW -> Mix.NEW_WORDS;
+            case MODE_FIX -> Mix.FIX_MISTAKES;
+            case MODE_RANDOM -> null;
+            default -> throw new BadRequestException("mode phải là " + MODE_ADAPTIVE + ", " + MODE_NEW + ", "
+                    + MODE_FIX + " hoặc " + MODE_RANDOM);
         };
+        boolean adaptive = mix != null;
         RateLimitProperties.Bucket limit = rateLimitProperties.getQuiz();
         if (!rateLimiter.tryAcquire("ratelimit:quiz:" + username, limit.getLimit(), Duration.ofSeconds(limit.getWindowSeconds()))) {
             throw new TooManyRequestsException("Bạn tạo trắc nghiệm quá nhanh. Vui lòng đợi một chút rồi thử lại.");
@@ -168,14 +188,24 @@ public class QuizService {
             if (pool.isEmpty()) {
                 throw new BadRequestException("Các bài đã chọn chưa có từ vựng");
             }
+            // Từ mới lấy theo thứ tự bài: bài trước ra trước.
+            if (adaptive) {
+                pool = inOrder(pool, kanjiRepository.findIdsInLessonOrder(lessons));
+            }
         } else {
             JlptLevel normalizedLevel = Levels.optional(level);
             // Cả cấp độ = mọi bài của cấp đó (N5-01..N5-25), không theo cột jlpt_level: từ như 意味 ghi N3 nhưng cũng học ở bài N5.
-            pool = tagId == null && normalizedLevel != null
+            boolean wholeLevel = tagId == null && normalizedLevel != null;
+            pool = wholeLevel
                     ? kanjiRepository.findAllByTagNamePrefix(normalizedLevel + "-%")
                     : kanjiRepository.findAllByFilters(normalizedLevel, tagId);
             if (pool.isEmpty()) {
                 throw new BadRequestException("Không có từ vựng nào phù hợp bộ lọc đã chọn");
+            }
+            if (adaptive) {
+                pool = inOrder(pool, wholeLevel
+                        ? kanjiRepository.findIdsInLessonOrderByTagNamePrefix(normalizedLevel + "-%")
+                        : List.of());
             }
         }
 
@@ -211,16 +241,22 @@ public class QuizService {
                 ? learnerHistoryService.load(userId, candidates.stream().map(Kanji::getId).toList())
                 : null;
         List<Kanji> selected;
+        // Vì sao từng từ được chọn - chỉ khi app tự chọn từ theo chế độ.
+        Map<Long, QuizWordGroup> groups = Map.of();
         if (givenWords != null) {
-            List<Kanji> shuffledWords = new ArrayList<>(givenWords);
-            Collections.shuffle(shuffledWords, random);
-            selected = shuffledWords.subList(0, Math.min(toSelect, shuffledWords.size()));
-        } else if (history != null) {
-            selected = AdaptiveQuizPlanner.selectWords(candidates, toSelect, history, random);
+            selected = shuffledHead(givenWords, toSelect, random);
+        } else if (history == null) {
+            selected = shuffledHead(candidates, toSelect, random);
+        } else if (hardWords) {
+            // Người học tự chọn luyện từ khó: không bỏ từ nào, kể cả từ cứng đầu.
+            selected = AdaptiveQuizPlanner.selectForPractice(candidates, toSelect, history, random);
         } else {
-            List<Kanji> shuffledPool = new ArrayList<>(candidates);
-            Collections.shuffle(shuffledPool, random);
-            selected = shuffledPool.subList(0, Math.min(toSelect, shuffledPool.size()));
+            List<Pick> picks = AdaptiveQuizPlanner.selectWords(candidates, toSelect, history, mix, random);
+            if (picks.isEmpty()) {
+                throw new BadRequestException(NOTHING_LEFT_TODAY);
+            }
+            selected = picks.stream().map(Pick::kanji).toList();
+            groups = picks.stream().collect(Collectors.toMap(pick -> pick.kanji().getId(), Pick::group));
         }
 
         // Nghe: không có câu (câu có chữ là lộ đáp án), nên cũng không nhờ AI sinh câu.
@@ -234,8 +270,14 @@ public class QuizService {
             }
         }
 
+        List<Long> selectedIds = selected.stream().map(Kanji::getId).toList();
         Map<Long, Map<QuizDirection, List<PastMistake>>> pastMistakes =
-                learnerHistoryService.pastMistakes(userId, selected.stream().map(Kanji::getId).toList());
+                learnerHistoryService.pastMistakes(userId, selectedIds);
+        // Câu sai được hỏi lại một lần trong lượt nếu lần hỏi đó và lần hỏi lại còn nằm trong giới hạn mỗi ngày.
+        Map<Long, Integer> answersToday = history != null
+                ? selectedIds.stream().collect(Collectors.toMap(id -> id, id -> history.status(id).answersToday(),
+                        (first, second) -> first))
+                : learnerHistoryService.answersToday(userId, selectedIds);
         List<PlannedQuestion> plans = selected.stream()
                 .map(kanji -> typing
                         ? questionBuilder.plan(kanji, TYPE_READING, List.of())
@@ -248,10 +290,33 @@ public class QuizService {
 
         List<QuizQuestionResponse> questions = new ArrayList<>();
         for (PlannedQuestion plan : plans) {
-            questions.add(toResponse(questionBuilder.build(plan, sentences.get(plan.kanji().getId()), pool,
-                    existingWords)));
+            Long kanjiId = plan.kanji().getId();
+            QuizQuestionResponse question = toResponse(questionBuilder.build(plan, sentences.get(kanjiId), pool,
+                    existingWords));
+            question.setGroup(groups.get(kanjiId));
+            question.setRetryAllowed(answersToday.getOrDefault(kanjiId, 0) + 2 <= MistakeTracker.MAX_DAILY_ANSWERS);
+            questions.add(question);
         }
         return questions;
+    }
+
+    /** {@code count} phần tử ngẫu nhiên của {@code words}. */
+    private static List<Kanji> shuffledHead(List<Kanji> words, int count, RandomGenerator random) {
+        List<Kanji> shuffled = new ArrayList<>(words);
+        Collections.shuffle(shuffled, random);
+        return shuffled.subList(0, Math.min(count, shuffled.size()));
+    }
+
+    /** {@code pool} theo thứ tự {@code orderedIds}; từ không có trong danh sách xếp sau, theo id. */
+    private static List<Kanji> inOrder(List<Kanji> pool, List<Long> orderedIds) {
+        Map<Long, Integer> position = new HashMap<>();
+        for (int i = 0; i < orderedIds.size(); i++) {
+            position.putIfAbsent(orderedIds.get(i), i);
+        }
+        return pool.stream()
+                .sorted(Comparator.comparing((Kanji kanji) -> position.getOrDefault(kanji.getId(), Integer.MAX_VALUE))
+                        .thenComparing(Kanji::getId))
+                .toList();
     }
 
     /** Câu ví dụ làm ngữ cảnh cho câu hỏi, theo id từ: câu có sẵn, thiếu thì nhờ AI sinh (chờ có hạn). */

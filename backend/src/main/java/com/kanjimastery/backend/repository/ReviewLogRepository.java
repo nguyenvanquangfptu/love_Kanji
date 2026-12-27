@@ -3,6 +3,7 @@ package com.kanjimastery.backend.repository;
 import com.kanjimastery.backend.model.CardState;
 import com.kanjimastery.backend.model.QuizDirection;
 import com.kanjimastery.backend.model.ReviewLog;
+import com.kanjimastery.backend.model.ReviewSource;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -140,22 +141,59 @@ public interface ReviewLogRepository extends JpaRepository<ReviewLog, Long> {
 
         long getErrors();
 
-        /** Số lần sai từ {@code since} trở lại đây. */
-        long getRecentErrors();
+        /** Lần trả lời gần nhất theo hướng hỏi này. */
+        LocalDateTime getLastAnsweredAt();
     }
 
     /** Một dòng cho mỗi cặp (từ, hướng hỏi) đã từng trả lời - một truy vấn cho cả nhóm từ (idx_review_logs_user_kanji). */
     @Query(value = """
             SELECT kanji_id AS "kanjiId", direction AS "direction", COUNT(*) AS "answers",
                    COUNT(*) FILTER (WHERE NOT correct) AS "errors",
-                   COUNT(*) FILTER (WHERE NOT correct AND reviewed_at >= :since) AS "recentErrors"
+                   MAX(reviewed_at) AS "lastAnsweredAt"
             FROM review_logs
             WHERE user_id = :userId AND kanji_id IN (:kanjiIds)
             GROUP BY kanji_id, direction
             """, nativeQuery = true)
     List<WordDirectionStats> wordDirectionStats(@Param("userId") Long userId,
-                                                @Param("kanjiIds") Collection<Long> kanjiIds,
-                                                @Param("since") LocalDateTime since);
+                                                @Param("kanjiIds") Collection<Long> kanjiIds);
+
+    /** Một lần trả lời một từ: lúc nào, đúng hay sai. */
+    interface WordAnswer {
+        Long getKanjiId();
+
+        LocalDateTime getReviewedAt();
+
+        Boolean getCorrect();
+    }
+
+    /**
+     * Các lần trả lời {@code kanjiIds} từ {@code since} ở các nguồn {@code sources}, theo từ rồi theo thời gian
+     * (idx_review_logs_user_kanji) - vòng sửa từ sai gom tiếp thành ngày học ở tầng Java (StudyCalendar).
+     */
+    @Query("""
+            SELECT r.kanjiId AS kanjiId, r.reviewedAt AS reviewedAt, r.correct AS correct
+            FROM ReviewLog r
+            WHERE r.userId = :userId AND r.kanjiId IN :kanjiIds AND r.reviewedAt >= :since AND r.source IN :sources
+            ORDER BY r.kanjiId, r.reviewedAt, r.id
+            """)
+    List<WordAnswer> answersSince(@Param("userId") Long userId,
+                                  @Param("kanjiIds") Collection<Long> kanjiIds,
+                                  @Param("since") LocalDateTime since,
+                                  @Param("sources") Collection<ReviewSource> sources);
+
+    /** Như {@link #answersSince} nhưng cho mọi từ người học đã trả lời sai ít nhất một lần từ {@code since}. */
+    @Query("""
+            SELECT r.kanjiId AS kanjiId, r.reviewedAt AS reviewedAt, r.correct AS correct
+            FROM ReviewLog r
+            WHERE r.userId = :userId AND r.reviewedAt >= :since AND r.source IN :sources
+              AND r.kanjiId IN (SELECT m.kanjiId FROM ReviewLog m
+                                WHERE m.userId = :userId AND m.reviewedAt >= :since AND m.source IN :sources
+                                  AND m.correct = false)
+            ORDER BY r.kanjiId, r.reviewedAt, r.id
+            """)
+    List<WordAnswer> answersOfMissedWordsSince(@Param("userId") Long userId,
+                                               @Param("since") LocalDateTime since,
+                                               @Param("sources") Collection<ReviewSource> sources);
 
     interface DirectionStats {
         QuizDirection getDirection();

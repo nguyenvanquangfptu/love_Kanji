@@ -1,6 +1,5 @@
 package com.kanjimastery.backend.service;
 
-import com.kanjimastery.backend.model.Sm2State;
 import com.kanjimastery.backend.model.JlptLevel;
 import com.kanjimastery.backend.model.QuizDirection;
 import com.kanjimastery.backend.config.RateLimitProperties;
@@ -10,8 +9,9 @@ import com.kanjimastery.backend.exception.BadRequestException;
 import com.kanjimastery.backend.exception.TooManyRequestsException;
 import com.kanjimastery.backend.model.Kanji;
 import com.kanjimastery.backend.model.User;
-import com.kanjimastery.backend.model.UserKanjiSrs;
+import com.kanjimastery.backend.model.QuizWordGroup;
 import com.kanjimastery.backend.repository.KanjiRepository;
+import com.kanjimastery.backend.service.LearnerHistory.WordHistory;
 import com.kanjimastery.backend.service.LearnerHistoryService.PastMistake;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.AfterEach;
@@ -23,8 +23,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.stubbing.Answer;
 
-import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
@@ -35,9 +35,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -116,25 +118,77 @@ class QuizServiceTest {
     }
 
     @Test
-    void generate_shouldAskMostlyWeakWords_inAdaptiveMode() {
+    void generate_shouldSplitTheQuizByMode_andTellWhyEachWordWasPicked() {
         givenQuizAllowed();
         List<Kanji> lesson = IntStream.rangeClosed(1, 30)
                 .mapToObj(i -> word((long) i, "語" + i, "ご" + i, "語" + i + "を使う。"))
                 .toList();
         when(kanjiRepository.findAllByFilters(null, TAG_ID)).thenReturn(lesson);
-        // 10 từ đầu đã đến hạn ôn, 20 từ còn lại chưa gặp: 10 câu = 6 từ yếu + 3 từ mới + 1 câu bù.
-        HashMap<Long, UserKanjiSrs> dueCards = new HashMap<>();
+        // 10 từ đầu đang sửa, 20 từ còn lại chưa gặp (không có từ ôn lại - suất đó được bù).
+        Map<Long, MistakeTracker.Status> statuses = new HashMap<>();
         for (long id = 1; id <= 10; id++) {
-            dueCards.put(id, UserKanjiSrs.builder().kanjiId(id).sm2(new Sm2State(2, new BigDecimal("2.50")))
-                    .reviewIntervalDays(6).nextReviewAt(LocalDateTime.now().minusDays(1)).build());
+            statuses.put(id, fixing(0));
         }
+        when(learnerHistoryService.load(eq(USER_ID), anyCollection())).thenReturn(history(statuses));
+
+        assertThat(groups(quizService.generate("taro", TAG_ID, null, 10, ADAPTIVE, false, null)))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(QuizWordGroup.FIXING, 3L, QuizWordGroup.NEW, 7L));
+        assertThat(groups(quizService.generate("taro", TAG_ID, null, 10, QuizService.MODE_FIX, false, null)))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(QuizWordGroup.FIXING, 8L, QuizWordGroup.NEW, 2L));
+        List<QuizQuestionResponse> newWords = quizService.generate("taro", TAG_ID, null, 10, QuizService.MODE_NEW,
+                false, null);
+        assertThat(groups(newWords))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(QuizWordGroup.FIXING, 2L, QuizWordGroup.NEW, 8L));
+        assertThat(newWords).filteredOn(question -> question.getGroup() == QuizWordGroup.FIXING)
+                .allSatisfy(question -> assertThat(question.getKanjiId()).isLessThanOrEqualTo(10));
+    }
+
+    @Test
+    void generate_shouldTakeNewWordsInLessonOrder_forTheChosenLessons() {
+        givenQuizAllowed();
+        List<Kanji> words = IntStream.rangeClosed(1, 30)
+                .mapToObj(i -> word((long) i, "語" + i, "ご" + i, "語" + i + "を使う。"))
+                .toList();
+        when(kanjiRepository.findAllByTagIds(List.of(40L, 41L))).thenReturn(words);
+        // Bài đầu tiên chứa các từ 30, 29, ...: thứ tự bài khác thứ tự id.
+        when(kanjiRepository.findIdsInLessonOrder(List.of(40L, 41L)))
+                .thenReturn(LongStream.rangeClosed(1, 30).map(i -> 31 - i).boxed().toList());
+
+        List<QuizQuestionResponse> questions = quizService.generate("taro", null, null, 10, QuizService.MODE_NEW,
+                false, null, List.of(40L, 41L), QuizService.ANSWER_CHOICE);
+
+        assertThat(questions).extracting(QuizQuestionResponse::getKanjiId)
+                .containsExactlyInAnyOrderElementsOf(LongStream.rangeClosed(21, 30).boxed().toList());
+    }
+
+    @Test
+    void generate_shouldRefuse_whenEveryWordOfTheLessonRestsToday() {
+        givenQuizAllowed();
+        when(kanjiRepository.findAllByFilters(null, TAG_ID)).thenReturn(List.of(failedWord, readyWord));
+        MistakeTracker.Status stubborn = new MistakeTracker.Status(MistakeTracker.Stage.STUBBORN,
+                LocalDate.now().minusDays(1), 3, 0, 0, false);
         when(learnerHistoryService.load(eq(USER_ID), anyCollection()))
-                .thenReturn(new LearnerHistory(LocalDateTime.now(), dueCards, Map.of(), Map.of()));
+                .thenReturn(history(Map.of(1L, stubborn, 3L, fixingDoneToday())));
 
-        List<QuizQuestionResponse> questions = quizService.generate("taro", TAG_ID, null, 10, ADAPTIVE, false, null);
+        assertThatThrownBy(() -> quizService.generate("taro", TAG_ID, null, 10, ADAPTIVE, false, null))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessage(QuizService.NOTHING_LEFT_TODAY);
+        // Ngẫu nhiên vẫn hỏi được.
+        assertThat(quizService.generate("taro", TAG_ID, null, 10, QuizService.MODE_RANDOM, false, null)).hasSize(2);
+    }
 
-        assertThat(questions).hasSize(10);
-        assertThat(questions).filteredOn(question -> question.getKanjiId() <= 10).hasSizeBetween(6, 7);
+    @Test
+    void generate_shouldAllowARetryInTheQuiz_onlyWhileTheWordStaysWithinTheDailyLimit() {
+        givenQuizAllowed();
+        when(kanjiRepository.findAllByFilters(null, TAG_ID)).thenReturn(List.of(failedWord, missingWord, readyWord));
+        // Hôm nay 乾く đã trả lời 3 lần, 渇く 4 lần (vẫn chưa xong): hỏi thêm một lần + hỏi lại là 5 và 6 lần.
+        when(learnerHistoryService.load(eq(USER_ID), anyCollection()))
+                .thenReturn(history(Map.of(1L, fixing(3), 2L, fixing(4))));
+
+        Map<Long, Boolean> retryAllowed = quizService.generate("taro", TAG_ID, null, 10, ADAPTIVE, false, null).stream()
+                .collect(Collectors.toMap(QuizQuestionResponse::getKanjiId, QuizQuestionResponse::isRetryAllowed));
+
+        assertThat(retryAllowed).containsExactlyInAnyOrderEntriesOf(Map.of(1L, true, 2L, false, 3L, true));
     }
 
     @Test
@@ -273,23 +327,35 @@ class QuizServiceTest {
     }
 
     @Test
-    void generate_shouldNotReadLearningHistory_inRandomMode() {
+    void generate_shouldNotReadLearningHistory_inRandomMode_onlyTodaysAnswersForRetries() {
         givenQuizAllowed();
-        when(kanjiRepository.findAllByFilters(null, TAG_ID)).thenReturn(List.of(readyWord));
+        when(kanjiRepository.findAllByFilters(null, TAG_ID)).thenReturn(List.of(readyWord, failedWord));
+        when(learnerHistoryService.answersToday(eq(USER_ID), anyCollection())).thenReturn(Map.of(3L, 4));
 
-        assertThat(quizService.generate("taro", TAG_ID, null, 10, QuizService.MODE_RANDOM, false, null)).hasSize(1);
+        List<QuizQuestionResponse> questions = quizService.generate("taro", TAG_ID, null, 10, QuizService.MODE_RANDOM,
+                false, null);
+
+        assertThat(questions).hasSize(2).allSatisfy(question -> assertThat(question.getGroup()).isNull());
+        assertThat(questions).extracting(QuizQuestionResponse::getKanjiId, QuizQuestionResponse::isRetryAllowed)
+                .containsExactlyInAnyOrder(tuple(3L, false), tuple(1L, true));
         verify(learnerHistoryService, never()).load(anyLong(), anyCollection());
     }
 
     @Test
-    void generate_shouldOnlyAskTheLearnersHardWords_whenAsked() {
+    void generate_shouldOnlyAskTheLearnersHardWords_whenAsked_evenStubbornOnes() {
         givenQuizAllowed();
         when(srsService.hardWordIds(USER_ID)).thenReturn(List.of(1L, 3L));
         when(kanjiRepository.findAllById(List.of(1L, 3L))).thenReturn(List.of(failedWord, readyWord));
+        // Từ cứng đầu nghỉ ở trắc nghiệm thường nhưng vẫn được luyện khi người học tự mở trang Từ khó.
+        MistakeTracker.Status stubborn = new MistakeTracker.Status(MistakeTracker.Stage.STUBBORN,
+                LocalDate.now().minusDays(1), 3, 0, 0, false);
+        when(learnerHistoryService.load(eq(USER_ID), anyCollection()))
+                .thenReturn(history(Map.of(1L, stubborn, 3L, stubborn)));
 
         List<QuizQuestionResponse> questions = quizService.generate("taro", TAG_ID, "N3", 10, ADAPTIVE, true, null);
 
         assertThat(questions).extracting(QuizQuestionResponse::getKanjiId).containsExactlyInAnyOrder(1L, 3L);
+        assertThat(questions).allSatisfy(question -> assertThat(question.getGroup()).isNull());
         verify(kanjiRepository, never()).findAllByFilters(any(), any());
     }
 
@@ -545,6 +611,27 @@ class QuizServiceTest {
 
     private void givenQuizAllowed() {
         when(rateLimiter.tryAcquire("ratelimit:quiz:taro", 30, Duration.ofSeconds(60))).thenReturn(true);
+    }
+
+    /** Lịch sử chỉ có vòng sửa từ sai; từ có trạng thái thì đã từng trả lời. */
+    private static LearnerHistory history(Map<Long, MistakeTracker.Status> statuses) {
+        Map<Long, WordHistory> words = new HashMap<>();
+        statuses.keySet().forEach(id -> words.put(id, new WordHistory(Map.of(), LocalDateTime.now().minusDays(1))));
+        return new LearnerHistory(LocalDateTime.now(), Map.of(), words, Map.of(), statuses);
+    }
+
+    /** Đang sửa từ hôm qua, hôm nay đã trả lời {@code answersToday} lần mà chưa xong. */
+    private static MistakeTracker.Status fixing(int answersToday) {
+        return new MistakeTracker.Status(MistakeTracker.Stage.FIXING, LocalDate.now().minusDays(1), 1, 0,
+                answersToday, false);
+    }
+
+    private static MistakeTracker.Status fixingDoneToday() {
+        return new MistakeTracker.Status(MistakeTracker.Stage.FIXING, LocalDate.now().minusDays(1), 1, 1, 1, true);
+    }
+
+    private static Map<QuizWordGroup, Long> groups(List<QuizQuestionResponse> questions) {
+        return questions.stream().collect(Collectors.groupingBy(QuizQuestionResponse::getGroup, Collectors.counting()));
     }
 
     private void givenLessonWithGeminiAnswer(Optional<Map<Long, String>> answer) {

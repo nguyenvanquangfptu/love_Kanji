@@ -53,6 +53,27 @@ public interface KanjiRepository extends JpaRepository<Kanji, Long> {
     @Query("SELECT COUNT(DISTINCT k) FROM Kanji k JOIN k.tags t WHERE t.id IN :tagIds")
     long countDistinctByTagIds(@Param("tagIds") Collection<Long> tagIds);
 
+    /**
+     * Id các từ của các bài {@code tagIds} theo thứ tự bài (tên bài, vd. N2-0001 trước N2-0002) rồi thứ tự nhập - trắc
+     * nghiệm lấy từ mới theo thứ tự này. Từ nằm ở nhiều bài tính theo bài đầu tiên.
+     */
+    @Query(value = """
+            SELECT kt.kanji_id FROM kanji_tags kt JOIN tags t ON t.id = kt.tag_id
+            WHERE kt.tag_id IN (:tagIds)
+            GROUP BY kt.kanji_id
+            ORDER BY MIN(t.name), kt.kanji_id
+            """, nativeQuery = true)
+    List<Long> findIdsInLessonOrder(@Param("tagIds") Collection<Long> tagIds);
+
+    /** Như {@link #findIdsInLessonOrder} cho các bài có tên bắt đầu bằng {@code prefix} (cả một cấp độ, vd. "N5-%"). */
+    @Query(value = """
+            SELECT kt.kanji_id FROM kanji_tags kt JOIN tags t ON t.id = kt.tag_id
+            WHERE t.name LIKE :prefix
+            GROUP BY kt.kanji_id
+            ORDER BY MIN(t.name), kt.kanji_id
+            """, nativeQuery = true)
+    List<Long> findIdsInLessonOrderByTagNamePrefix(@Param("prefix") String prefix);
+
     @Query("""
             SELECT DISTINCT k FROM Kanji k
             LEFT JOIN k.tags t
