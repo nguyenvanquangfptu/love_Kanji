@@ -268,15 +268,36 @@ export interface SrsStatsResponse {
   dueForReview: number
   stillLearning: number
   deeplyMemorized: number
-  /** Số từ khó: quên từ `HardWordsResponse.lapseThreshold` lần trở lên. */
+  /** Số từ khó: từ cứng đầu và từ quên từ `HardWordsResponse.lapseThreshold` lần trở lên (như trang Từ khó). */
   hardWords: number
 }
 
 export interface HardWordsResponse {
   /** Quên từ chừng này lần trở lên là từ khó. */
   lapseThreshold: number
-  /** Quên nhiều lần nhất trước. */
-  words: { kanji: KanjiResponse; lapseCount: number; nextReviewAt: string; personalNote: string | null }[]
+  /** Sai ở chừng này ngày khác nhau trong một đợt sửa thì thành từ cứng đầu. */
+  stubbornMissedDays: number
+  /** Từ cứng đầu trước (mới thành cứng đầu gần đây nhất trước), rồi từ quên nhiều lần nhất. */
+  words: HardWord[]
+}
+
+export interface HardWord {
+  kanji: KanjiResponse
+  lapseCount: number
+  /** Null nếu từ không còn trong Ôn tập. */
+  nextReviewAt: string | null
+  personalNote: string | null
+  /** Từ cứng đầu: tạm không vào trắc nghiệm tự chọn từ, luyện riêng ở trang Từ khó. */
+  stubborn: boolean
+  /** Từ cứng đầu: số ngày đã sai kể từ đầu đợt sửa. */
+  missedDays: number
+  /** Từ cứng đầu: còn thiếu bấy nhiêu ngày nhớ (không sai lần nào trong ngày) để trở lại bình thường. */
+  goodDaysNeeded: number
+  /** Đáp án sai bạn chọn nhiều nhất khi được hỏi từ này; null nếu chưa từng chọn sai. */
+  confusedWith: string | null
+  confusedTimes: number
+  /** Hướng hỏi lúc chọn nhầm - đáp án là nghĩa tiếng Việt hay chữ Nhật. */
+  confusedDirection: QuizDirection | null
 }
 
 export interface AddSrsCardsResponse {
