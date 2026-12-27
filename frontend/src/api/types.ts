@@ -713,8 +713,14 @@ export type QuizDirection =
   | 'CLOZE'
   | 'LISTENING'
 
-/** adaptive: ưu tiên từ người học hay sai (mặc định); random: chọn đều trong cả bài. */
-export type QuizMode = 'adaptive' | 'random'
+/**
+ * Cách app chọn từ cho một lượt: adaptive = cân bằng (mặc định: 30% từ đang sửa, 50% từ mới, 20% ôn lại); new = học từ
+ * mới (15/70/15); fix = sửa từ sai (70/15/15); random = chọn đều trong cả bài.
+ */
+export type QuizMode = 'adaptive' | 'new' | 'fix' | 'random'
+
+/** Vì sao từ được chọn: đang sửa (sai gần đây), từ mới (chưa từng trả lời), ôn lại (đã gặp). */
+export type QuizWordGroup = 'FIXING' | 'NEW' | 'REVIEW'
 
 /** choice: chọn 1 trong 4 đáp án (mặc định); typing: hiện chữ Hán, tự gõ cách đọc. */
 /** choice: 4 đáp án; typing: gõ cách đọc; cloze: chọn từ điền vào câu ví dụ; listening: nghe rồi chọn nghĩa. */
@@ -744,6 +750,10 @@ export interface QuizQuestionResponse {
   /** Khi `personalTrap` là cách viết của một từ có thật: cách đọc và nghĩa của từ đó. */
   personalTrapReading: string | null
   personalTrapMeaning: string | null
+  /** Vì sao từ được chọn (chế độ tự chọn từ); null khi chọn ngẫu nhiên hoặc theo danh sách bạn chọn. */
+  group: QuizWordGroup | null
+  /** Sai câu này thì được hỏi lại một lần trong lượt (từ chưa gần tới 5 lần trả lời hôm nay). */
+  retryAllowed: boolean
 }
 
 export interface QuizAnswerRequest {

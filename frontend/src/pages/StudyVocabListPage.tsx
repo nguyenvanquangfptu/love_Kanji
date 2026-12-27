@@ -6,6 +6,7 @@ import { extractErrorMessage } from '@/api/client'
 import { LEVEL_META, chosenLessonsTitle, levelStyle, lessonTitle, parseTagName } from '@/lib/levels'
 import { lessonsQuery, useLessonParams } from '@/lib/lesson'
 import { quizPath } from '@/lib/quizStart'
+import { lastQuizMode } from '@/lib/quizModes'
 import { useStudyWords } from '@/lib/studyWords'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -79,7 +80,7 @@ export function StudyVocabListPage() {
         <Button
           variant="secondary"
           disabled={words.length === 0}
-          onClick={() => navigate(quizPath(`/study/quiz?${quizQuery(query, multi)}`, 'typing'))}
+          onClick={() => navigate(quizPath(`/study/quiz?${quizQuery(query, multi)}`, 'typing', lastQuizMode()))}
         >
           <Keyboard className="h-5 w-5" strokeWidth={2.5} />
           Gõ romaji

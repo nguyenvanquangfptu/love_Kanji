@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -10,6 +10,7 @@ import {
   ListChecks,
   Plus,
   RotateCcw,
+  Shuffle,
   Snail,
   Target,
   Trophy,
@@ -17,12 +18,21 @@ import {
   X,
 } from 'lucide-react'
 import { quizApi } from '@/api/quiz'
-import { extractErrorMessage } from '@/api/client'
-import type { QuizAnswerKind, QuizAnswerResponse, QuizDirection, QuizMode, QuizQuestionResponse } from '@/api/types'
+import { extractErrorMessage, isBadRequest } from '@/api/client'
+import type {
+  QuizAnswerKind,
+  QuizAnswerResponse,
+  QuizDirection,
+  QuizMode,
+  QuizQuestionResponse,
+  QuizWordGroup,
+} from '@/api/types'
 import { useLessonParams, useLevelQuizParams } from '@/lib/lesson'
 import { describeAddResult, useAddToReview } from '@/lib/review'
 import { cn } from '@/lib/utils'
 import { answersWithMeaning, parseQuizAnswerKind } from '@/lib/quizStart'
+import { QUIZ_MODES, parseQuizMode, rememberQuizMode } from '@/lib/quizModes'
+import { buildQueue, randomGap, retryOf, type Retry } from '@/lib/quizQueue'
 import { SessionHeader } from '@/components/SessionHeader'
 import { SentenceWithTarget } from '@/components/SentenceWithTarget'
 import { FuriganaToggle } from '@/components/FuriganaToggle'
@@ -34,6 +44,7 @@ import { EmptyState } from '@/components/EmptyState'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Alert } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { PageSpinner } from '@/components/ui/spinner'
 
 const INSTRUCTIONS: Record<QuizDirection, { withSentence: string; standalone: string }> = {
@@ -104,8 +115,8 @@ export function StudyQuizPage() {
   // ?tagIds=1,2,3: từ của nhiều bài đã chọn (Học bài → Chọn nhiều bài), số câu theo ?size.
   const lessonsQuiz = !wordsQuiz && !hardWordsQuiz && multi
   const levelQuiz = !wordsQuiz && !hardWordsQuiz && !lessonsQuiz && tagId === null ? level : null
-  // Mặc định ưu tiên từ người học hay sai; ?mode=random để kiểm tra đều cả bài.
-  const mode: QuizMode = searchParams.get('mode') === 'random' ? 'random' : 'adaptive'
+  // Mặc định cân bằng (từ đang sửa, từ mới, ôn lại); ?mode=new|fix|random đổi cách chọn từ - chọn ở hộp bắt đầu.
+  const mode: QuizMode = parseQuizMode(searchParams.get('mode'))
   // ?answer=typing: hiện chữ Hán, người học tự gõ cách đọc - chọn ở hộp "Chọn kiểu trắc nghiệm" trước khi vào trang.
   const answerKind: QuizAnswerKind = parseQuizAnswerKind(searchParams.get('answer'))
 
@@ -115,6 +126,9 @@ export function StudyQuizPage() {
   const [streak, setStreak] = useState(0)
   const [bestStreak, setBestStreak] = useState(0)
   const [mistakes, setMistakes] = useState<QuizQuestionResponse[]>([])
+  // Câu sai được hỏi lại một lần sau vài câu; điểm chỉ tính lần hỏi đầu, câu hỏi lại tính riêng.
+  const [retries, setRetries] = useState<Retry[]>([])
+  const [retryScore, setRetryScore] = useState(0)
   // Từ làm sai mà server chưa nhận được kết quả (lỗi mạng) - chưa tự vào Ôn tập, cần thêm tay.
   const [unsyncedMistakeIds, setUnsyncedMistakeIds] = useState<number[]>([])
   const [attempt, setAttempt] = useState(0)
@@ -145,18 +159,30 @@ export function StudyQuizPage() {
     gcTime: 0,
   })
 
-  const total = questions?.length ?? 0
-  const current = questions?.[index]
+  const queue = useMemo(() => buildQueue(questions ?? [], retries), [questions, retries])
+  const total = queue.length
+  const item = queue[index]
+  const current = item?.question
   const isDone = total > 0 && index >= total
+  // Câu đang hỏi là câu gốc và sai thì được hỏi lại (từ chưa gần tới 5 lần trả lời hôm nay).
+  const retryLater = item !== undefined && !item.retry && item.question.retryAllowed
   const answered = selected !== null || typedResult !== null
 
   useEffect(() => {
     shownAt.current = performance.now()
   }, [current])
 
+  /** Hỏi lại câu vừa sai sau vài câu khác. */
+  const scheduleRetry = useCallback(
+    (question: QuizQuestionResponse) => {
+      if (retryLater) setRetries((list) => [...list, retryOf(question, index, total, randomGap())])
+    },
+    [retryLater, index, total],
+  )
+
   const choose = useCallback(
     (choiceIndex: number) => {
-      if (!current || selected !== null || choiceIndex >= current.choices.length) return
+      if (!current || !item || selected !== null || choiceIndex >= current.choices.length) return
       setSelected(choiceIndex)
       const wrong = choiceIndex !== current.correctIndex
       // Không chờ kết quả: server tự chấm, ghi lại và đưa từ làm sai vào Ôn tập.
@@ -172,21 +198,23 @@ export function StudyQuizPage() {
         })
       if (!wrong) {
         const nextStreak = streak + 1
-        setScore((s) => s + 1)
+        if (item.retry) setRetryScore((s) => s + 1)
+        else setScore((s) => s + 1)
         setStreak(nextStreak)
         setBestStreak((best) => Math.max(best, nextStreak))
       } else {
         setStreak(0)
         setMistakes((list) => [...list, current])
+        scheduleRetry(current)
       }
     },
-    [current, selected, streak],
+    [current, item, selected, streak, scheduleRetry],
   )
 
   /** Câu gõ: chờ server chấm (đáp án không có sẵn ở trình duyệt); lỗi mạng thì giữ câu để gửi lại. */
   const submitTyped = useCallback(
     async (typed: string | null) => {
-      if (!current || typedResult !== null || typedPending) return
+      if (!current || !item || typedResult !== null || typedPending) return
       setTypedPending(true)
       setTypedError(null)
       try {
@@ -199,13 +227,15 @@ export function StudyQuizPage() {
         setTypedResult(result)
         if (result.correct) {
           const nextStreak = streak + 1
-          setScore((s) => s + 1)
+          if (item.retry) setRetryScore((s) => s + 1)
+          else setScore((s) => s + 1)
           setStreak(nextStreak)
           setBestStreak((best) => Math.max(best, nextStreak))
         } else {
           setStreak(0)
           // Câu gõ không có sẵn cách đọc và nghĩa: lấy từ kết quả chấm cho danh sách từ cần ôn.
           setMistakes((list) => [...list, { ...current, reading: result.correctAnswer, meaning: result.meaning }])
+          scheduleRetry(current)
         }
       } catch (err) {
         setTypedError(err)
@@ -213,7 +243,7 @@ export function StudyQuizPage() {
         setTypedPending(false)
       }
     },
-    [current, typedResult, typedPending, streak],
+    [current, item, typedResult, typedPending, streak, scheduleRetry],
   )
 
   const next = useCallback(() => {
@@ -246,14 +276,17 @@ export function StudyQuizPage() {
     setBestStreak(0)
     setMistakes([])
     setUnsyncedMistakeIds([])
+    setRetries([])
+    setRetryScore(0)
     setAttempt((a) => a + 1)
   }
 
   function switchMode(next: QuizMode) {
+    rememberQuizMode(next)
     setSearchParams(
       (params) => {
-        if (next === 'random') params.set('mode', 'random')
-        else params.delete('mode')
+        if (next === 'adaptive') params.delete('mode')
+        else params.set('mode', next)
         return params
       },
       { replace: true },
@@ -311,7 +344,17 @@ export function StudyQuizPage() {
 
       <main className="mx-auto max-w-2xl px-4 pb-64 sm:pb-44">
         {isLoading && <PageSpinner label="Đang soạn câu hỏi..." />}
-        {isError && <Alert>{extractErrorMessage(error)}</Alert>}
+        {isError && (
+          <div className="flex flex-col items-start gap-3">
+            <Alert className="w-full">{extractErrorMessage(error)}</Alert>
+            {/* Hết từ để hỏi hôm nay (từ đã xong phần hôm nay, từ cứng đầu): vẫn làm được lượt ngẫu nhiên. */}
+            {isBadRequest(error) && mode !== 'random' && !wordsQuiz && !hardWordsQuiz && (
+              <Button variant="outline" onClick={() => switchMode('random')}>
+                <Shuffle className="h-5 w-5" /> Làm lượt ngẫu nhiên
+              </Button>
+            )}
+          </div>
+        )}
         {questions && total === 0 && (
           <EmptyState
             icon={Target}
@@ -329,15 +372,18 @@ export function StudyQuizPage() {
         {isDone && (
           <QuizResults
             score={score}
-            total={total}
+            total={questions?.length ?? 0}
+            retryScore={retryScore}
+            retryTotal={retries.length}
+            groups={countGroups(questions ?? [])}
             bestStreak={bestStreak}
             mistakes={mistakes}
             unsyncedMistakeIds={unsyncedMistakeIds}
             mode={mode}
             answerKind={answerKind}
             onSwitchAnswerKind={switchAnswerKind}
-            // Danh sách từ cố định (từ làm sai trong bài thi): không có chuyện chọn từ theo điểm yếu hay ngẫu nhiên.
-            onSwitchMode={wordsQuiz ? undefined : switchMode}
+            // Danh sách từ cố định (từ làm sai trong bài thi) và từ khó: app không tự chọn từ nên không có chế độ.
+            onSwitchMode={wordsQuiz || hardWordsQuiz ? undefined : switchMode}
             onRestart={restart}
             onFlashcards={
               wordsQuiz || hardWordsQuiz || levelQuiz ? undefined : () => navigate(`/study/flashcards?${query}`)
@@ -361,6 +407,7 @@ export function StudyQuizPage() {
 
         {current && !isDone && (
           <div key={index} className="animate-pop-in">
+            <QuestionBadge retry={item?.retry ?? false} group={current.group} />
             <h1 className="text-xl font-black sm:text-2xl">
               {current.sentence
                 ? INSTRUCTIONS[current.direction].withSentence
@@ -446,6 +493,7 @@ export function StudyQuizPage() {
           question={current}
           result={typedResult}
           praise={PRAISES[index % PRAISES.length]}
+          retryLater={retryLater}
           onContinue={next}
         />
       )}
@@ -456,6 +504,7 @@ export function StudyQuizPage() {
           question={current}
           chosen={current.choices[selected]}
           praise={PRAISES[index % PRAISES.length]}
+          retryLater={retryLater}
           onContinue={next}
         />
       )}
@@ -493,11 +542,53 @@ function ListenPrompt({ text }: { text: string }) {
   )
 }
 
+/** Vì sao câu này xuất hiện: câu hỏi lại, từ mới hay từ đang sửa (từ ôn lại thì không ghi). */
+function QuestionBadge({ retry, group }: { retry: boolean; group: QuizWordGroup | null }) {
+  if (retry) {
+    return (
+      <Badge variant="purple" className="mb-2">
+        Hỏi lại
+      </Badge>
+    )
+  }
+  if (group === 'NEW') {
+    return (
+      <Badge variant="success" className="mb-2">
+        Từ mới
+      </Badge>
+    )
+  }
+  if (group === 'FIXING') {
+    return (
+      <Badge variant="orange" className="mb-2">
+        Đang sửa
+      </Badge>
+    )
+  }
+  return null
+}
+
+/** Số câu của lượt theo lý do từ được chọn (chỉ khi app tự chọn từ theo chế độ). */
+function countGroups(questions: QuizQuestionResponse[]): Partial<Record<QuizWordGroup, number>> {
+  const counts: Partial<Record<QuizWordGroup, number>> = {}
+  for (const { group } of questions) {
+    if (group) counts[group] = (counts[group] ?? 0) + 1
+  }
+  return counts
+}
+
+const GROUP_LABELS: Record<QuizWordGroup, string> = {
+  NEW: 'từ mới',
+  FIXING: 'từ đang sửa',
+  REVIEW: 'từ ôn lại',
+}
+
 function FeedbackBar({
   correct,
   question,
   chosen,
   praise,
+  retryLater,
   onContinue,
 }: {
   correct: boolean
@@ -505,6 +596,8 @@ function FeedbackBar({
   /** Đáp án người học vừa chọn. */
   chosen: string
   praise: string
+  /** Câu sai sẽ được hỏi lại sau vài câu trong lượt này. */
+  retryLater: boolean
   onContinue: () => void
 }) {
   const correctAnswer = question.choices[question.correctIndex]
@@ -540,6 +633,9 @@ function FeedbackBar({
               {question.reading && <span className="font-jp">（{question.reading}）</span>} — {question.meaning}
             </p>
             {question.personalTrap && <PersonalTrapNote question={question} chosen={chosen} correct={correct} />}
+            {!correct && retryLater && (
+              <p className="mt-1 text-sm font-bold text-destructive-dark">Từ này sẽ được hỏi lại sau vài câu.</p>
+            )}
           </div>
           <SpeakButton text={question.reading ?? question.character} />
         </div>
@@ -595,6 +691,9 @@ function PersonalTrapNote({
 function QuizResults({
   score,
   total,
+  retryScore,
+  retryTotal,
+  groups,
   bestStreak,
   mistakes,
   unsyncedMistakeIds,
@@ -607,8 +706,14 @@ function QuizResults({
   exitTo,
   exitLabel,
 }: {
+  /** Số câu đúng ngay lần hỏi đầu, trên {@code total} câu gốc. */
   score: number
   total: number
+  /** Câu hỏi lại (sau khi sai): đúng {@code retryScore} trên {@code retryTotal}. */
+  retryScore: number
+  retryTotal: number
+  /** Số câu theo lý do từ được chọn - rỗng khi chọn ngẫu nhiên hoặc theo danh sách. */
+  groups: Partial<Record<QuizWordGroup, number>>
   bestStreak: number
   mistakes: QuizQuestionResponse[]
   unsyncedMistakeIds: number[]
@@ -629,6 +734,10 @@ function QuizResults({
   const uniqueMistakes = mistakes.filter((m, i) => mistakes.findIndex((x) => x.kanjiId === m.kanjiId) === i)
   const unsyncedIds = [...new Set(unsyncedMistakeIds)]
   const addToReview = useAddToReview()
+  const groupSummary = (['NEW', 'FIXING', 'REVIEW'] as const)
+    .filter((group) => (groups[group] ?? 0) > 0)
+    .map((group) => `${groups[group]} ${GROUP_LABELS[group]}`)
+    .join(' · ')
 
   return (
     <div className="flex flex-col items-center pt-6 text-center">
@@ -643,6 +752,12 @@ function QuizResults({
         <StatTile label="Chính xác" value={`${percent}%`} tone="secondary" icon={Target} />
         <StatTile label="Chuỗi đúng" value={bestStreak} tone="orange" icon={Flame} />
       </div>
+      {retryTotal > 0 && (
+        <p className="mt-3 text-sm font-bold text-muted-foreground">
+          Hỏi lại {retryTotal} câu sai sau vài câu: đúng {retryScore}/{retryTotal}
+        </p>
+      )}
+      {groupSummary && <p className="mt-1 text-sm font-semibold text-muted-foreground">Lượt này: {groupSummary}</p>}
 
       {uniqueMistakes.length > 0 && (
         <div className="mt-8 w-full text-left">
@@ -708,15 +823,28 @@ function QuizResults({
         )}
       </Button>
       {onSwitchMode && (
-        <button
-          type="button"
-          onClick={() => onSwitchMode(mode === 'adaptive' ? 'random' : 'adaptive')}
-          className="mt-4 text-sm font-bold text-muted-foreground hover:text-foreground hover:underline"
-        >
-          {mode === 'adaptive'
-            ? 'Bộ câu hỏi này ưu tiên từ bạn hay sai · Đổi sang chọn ngẫu nhiên cả bài'
-            : 'Bộ câu hỏi này chọn ngẫu nhiên · Đổi sang ưu tiên từ bạn hay sai'}
-        </button>
+        <div className="mt-6 w-full text-left">
+          <p className="text-sm font-extrabold text-muted-foreground">Làm lượt mới theo cách chọn từ</p>
+          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {QUIZ_MODES.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                title={option.description}
+                aria-pressed={option.value === mode}
+                onClick={() => onSwitchMode(option.value)}
+                className={cn(
+                  'rounded-xl border-2 px-3 py-2 text-sm font-extrabold transition-colors',
+                  option.value === mode
+                    ? 'border-secondary bg-secondary-soft text-secondary-dark'
+                    : 'border-border bg-card hover:bg-muted',
+                )}
+              >
+                {option.title}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
       <Link to={exitTo} className="mt-3 text-sm font-extrabold text-secondary hover:underline">
         {exitLabel}

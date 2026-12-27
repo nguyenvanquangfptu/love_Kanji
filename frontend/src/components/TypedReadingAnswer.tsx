@@ -83,11 +83,14 @@ export function TypedReadingFeedback({
   question,
   result,
   praise,
+  retryLater = false,
   onContinue,
 }: {
   question: QuizQuestionResponse
   result: QuizAnswerResponse
   praise: string
+  /** Câu sai sẽ được hỏi lại sau vài câu trong lượt này. */
+  retryLater?: boolean
   onContinue: () => void
 }) {
   const { correct } = result
@@ -132,6 +135,9 @@ export function TypedReadingFeedback({
               <span className="font-jp font-bold">{question.prompt}</span>
               <span className="font-jp">（{result.correctAnswer}）</span> — {result.meaning}
             </p>
+            {!correct && retryLater && (
+              <p className="mt-1 text-sm font-bold text-destructive-dark">Từ này sẽ được hỏi lại sau vài câu.</p>
+            )}
           </div>
           <SpeakButton text={result.correctAnswer ?? question.character} />
         </div>

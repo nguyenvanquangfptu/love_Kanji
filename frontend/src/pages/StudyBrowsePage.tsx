@@ -29,6 +29,7 @@ import { SetGoalBanner } from '@/components/SetGoalBanner'
 import { EmptyState } from '@/components/EmptyState'
 import { LevelTabs, type LevelKey } from '@/components/LevelTabs'
 import { quizPath, useQuizStart } from '@/lib/quizStart'
+import { lastQuizMode } from '@/lib/quizModes'
 
 const STORAGE_KEY = 'study:selected-level'
 
@@ -309,7 +310,7 @@ function PickedBar({
             size="sm"
             variant="secondary"
             disabled={tooMany}
-            onClick={() => onGo(quizPath(`/study/quiz?${query}&size=20`, 'typing'))}
+            onClick={() => onGo(quizPath(`/study/quiz?${query}&size=20`, 'typing', lastQuizMode()))}
           >
             <Keyboard className="h-4 w-4" /> Gõ romaji
           </Button>

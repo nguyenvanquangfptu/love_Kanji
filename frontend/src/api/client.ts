@@ -73,6 +73,11 @@ export function isConflict(error: unknown): boolean {
   return axios.isAxiosError(error) && error.response?.status === 409
 }
 
+/** Server từ chối yêu cầu (400), vd. trắc nghiệm hết từ để hỏi hôm nay. */
+export function isBadRequest(error: unknown): boolean {
+  return axios.isAxiosError(error) && error.response?.status === 400
+}
+
 export function extractErrorMessage(error: unknown): string {
   if (axios.isAxiosError<ApiErrorResponse>(error) && error.response?.data) {
     const { message, fieldErrors } = error.response.data
