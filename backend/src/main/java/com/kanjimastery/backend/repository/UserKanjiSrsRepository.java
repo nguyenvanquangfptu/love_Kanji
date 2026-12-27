@@ -25,8 +25,6 @@ public interface UserKanjiSrsRepository extends JpaRepository<UserKanjiSrs, Long
 
     long countByUserId(Long userId);
 
-    long countByUserIdAndLapseCountGreaterThanEqual(Long userId, Integer minLapses);
-
     List<UserKanjiSrs> findByUserIdAndLapseCountGreaterThanEqualOrderByLapseCountDesc(Long userId, Integer minLapses);
 
     /** Thẻ ôn đến hạn (đã học ít nhất một lần - không tính từ mới đang chờ). */

@@ -37,7 +37,9 @@ import org.springframework.data.domain.PageRequest;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -84,6 +86,9 @@ class SrsServiceTest {
 
     @Mock
     private LearningProfileService learningProfileService;
+
+    @Mock
+    private LearnerHistoryService learnerHistoryService;
 
     @InjectMocks
     private SrsService srsService;
@@ -530,6 +535,19 @@ class SrsServiceTest {
     }
 
     @Test
+    void getStats_shouldCountHardWordsLikeTheHardWordsPage_stubbornAndForgottenOnce() {
+        // 5 chỉ cứng đầu, 8 vừa cứng đầu vừa quên 9 lần, 9 chỉ quên 6 lần → 3 từ khó, không đếm 8 hai lần.
+        Map<Long, MistakeTracker.Status> stubborn = new LinkedHashMap<>();
+        stubborn.put(5L, new MistakeTracker.Status(MistakeTracker.Stage.STUBBORN, DUE.toLocalDate(), 3, 0, 0, false));
+        stubborn.put(8L, new MistakeTracker.Status(MistakeTracker.Stage.STUBBORN, DUE.toLocalDate(), 3, 0, 0, false));
+        when(learnerHistoryService.stubbornWords(USER_ID)).thenReturn(stubborn);
+        when(srsRepository.findByUserIdAndLapseCountGreaterThanEqualOrderByLapseCountDesc(USER_ID, 6))
+                .thenReturn(List.of(dueCard(8L, 9), dueCard(9L, 6)));
+
+        assertThat(srsService.getStats(USER_ID).getHardWords()).isEqualTo(3);
+    }
+
+    @Test
     void submitReview_shouldNotCountALapse_whenANewCardIsForgotten() {
         UserKanjiSrs neverReviewed = UserKanjiSrs.builder().userId(USER_ID).kanjiId(KANJI_ID)
                 .sm2(new Sm2State(0, new BigDecimal("2.50")))
@@ -677,6 +695,38 @@ class SrsServiceTest {
         assertThat(response.getLapseThreshold()).isEqualTo(6);
         assertThat(response.getWords()).extracting(word -> word.getKanji().getId(), HardWordsResponse.Word::getLapseCount)
                 .containsExactly(tuple(8L, 9), tuple(9L, 6));
+        assertThat(response.getWords()).noneMatch(HardWordsResponse.Word::isStubborn);
+    }
+
+    @Test
+    void getHardWords_shouldPutStubbornWordsFirst_withWhatTheLearnerConfusesThemWith() {
+        // 5 cứng đầu (chưa quên đủ 6 lần), 8 vừa cứng đầu vừa quên 9 lần, 9 chỉ quên 6 lần.
+        Map<Long, MistakeTracker.Status> stubborn = new LinkedHashMap<>();
+        stubborn.put(5L, new MistakeTracker.Status(MistakeTracker.Stage.STUBBORN, DUE.toLocalDate(), 3, 1, 0, false));
+        stubborn.put(8L, new MistakeTracker.Status(MistakeTracker.Stage.STUBBORN, DUE.toLocalDate().minusDays(2), 4, 0,
+                0, false));
+        when(learnerHistoryService.stubbornWords(USER_ID)).thenReturn(stubborn);
+        when(srsRepository.findByUserIdAndLapseCountGreaterThanEqualOrderByLapseCountDesc(USER_ID, 6))
+                .thenReturn(List.of(dueCard(8L, 9), dueCard(9L, 6)));
+        when(srsRepository.findAllByUserIdAndKanjiIdIn(USER_ID, List.of(5L))).thenReturn(List.of(dueCard(5L, 2)));
+        when(kanjiRepository.findAllById(List.of(5L, 8L, 9L))).thenReturn(List.of(kanji(9L), kanji(8L), kanji(5L)));
+        when(learnerHistoryService.pastMistakes(USER_ID, List.of(5L, 8L, 9L))).thenReturn(Map.of(5L, Map.of(
+                QuizDirection.KANJI_TO_READING, List.of(new LearnerHistoryService.PastMistake("かわく", 2)),
+                QuizDirection.READING_TO_KANJI, List.of(new LearnerHistoryService.PastMistake("渇く", 3)))));
+
+        HardWordsResponse response = srsService.getHardWords(USER_ID);
+
+        assertThat(response.getStubbornMissedDays()).isEqualTo(3);
+        assertThat(response.getWords()).extracting(word -> word.getKanji().getId(), HardWordsResponse.Word::isStubborn,
+                        HardWordsResponse.Word::getMissedDays, HardWordsResponse.Word::getGoodDaysNeeded,
+                        HardWordsResponse.Word::getLapseCount, HardWordsResponse.Word::getConfusedWith)
+                .containsExactly(
+                        tuple(5L, true, 3, 1, 2, "渇く"),
+                        tuple(8L, true, 4, 2, 9, null),
+                        tuple(9L, false, 0, 0, 6, null));
+        assertThat(response.getWords().get(0).getConfusedTimes()).isEqualTo(3);
+        assertThat(response.getWords().get(0).getConfusedDirection()).isEqualTo(QuizDirection.READING_TO_KANJI);
+        assertThat(srsService.hardWordIds(USER_ID)).containsExactly(5L, 8L, 9L);
     }
 
     @Test

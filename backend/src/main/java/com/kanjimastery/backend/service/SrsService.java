@@ -26,7 +26,9 @@ import org.springframework.util.StringUtils;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -43,6 +45,7 @@ import com.kanjimastery.backend.model.Sm2State;
 import com.kanjimastery.backend.model.UserKanjiSrs;
 import com.kanjimastery.backend.repository.ReviewLogRepository;
 import com.kanjimastery.backend.repository.UserKanjiSrsRepository;
+import com.kanjimastery.backend.service.LearnerHistoryService.PastMistake;
 
 @Service
 @RequiredArgsConstructor
@@ -61,6 +64,7 @@ public class SrsService {
     private final StudyPlanService studyPlanService;
     private final LearningProfileService learningProfileService;
     private final StudyCalendar calendar;
+    private final LearnerHistoryService learnerHistoryService;
 
     /**
      * Một lần người học trả lời một từ.
@@ -155,23 +159,55 @@ public class SrsService {
         return card.getLapseCount() >= srsProperties.getHardWordLapses();
     }
 
-    /** Từ khó của người học, quên nhiều lần nhất trước. */
+    /**
+     * Từ khó của người học: từ cứng đầu của vòng sửa từ sai (mới thành cứng đầu gần đây nhất trước), rồi từ quên từ
+     * {@code app.srs.hard-word-lapses} lần trở lên khi ôn thẻ (quên nhiều lần nhất trước); kèm đáp án hay chọn nhầm nhất.
+     */
+    @Transactional(readOnly = true)
     public HardWordsResponse getHardWords(Long userId) {
-        List<UserKanjiSrs> cards = srsRepository
+        Map<Long, MistakeTracker.Status> stubborn = learnerHistoryService.stubbornWords(userId);
+        List<UserKanjiSrs> lapsed = srsRepository
                 .findByUserIdAndLapseCountGreaterThanEqualOrderByLapseCountDesc(userId, srsProperties.getHardWordLapses());
-        Map<Long, Kanji> kanjiById = kanjiRepository.findAllById(cards.stream().map(UserKanjiSrs::getKanjiId).toList())
-                .stream()
+        List<Long> ids = hardWordIds(stubborn, lapsed);
+
+        Map<Long, UserKanjiSrs> cards = new HashMap<>();
+        lapsed.forEach(card -> cards.put(card.getKanjiId(), card));
+        List<Long> stubbornOnly = stubborn.keySet().stream().filter(id -> !cards.containsKey(id)).toList();
+        if (!stubbornOnly.isEmpty()) {
+            srsRepository.findAllByUserIdAndKanjiIdIn(userId, stubbornOnly).forEach(card -> cards.put(card.getKanjiId(), card));
+        }
+        Map<Long, Kanji> kanjiById = kanjiRepository.findAllById(ids).stream()
                 .collect(Collectors.toMap(Kanji::getId, Function.identity()));
+        Map<Long, Map<QuizDirection, List<PastMistake>>> mistakes = learnerHistoryService.pastMistakes(userId, ids);
+
         return HardWordsResponse.builder()
                 .lapseThreshold(srsProperties.getHardWordLapses())
-                .words(cards.stream()
-                        .map(card -> HardWordsResponse.Word.builder()
-                                .kanji(KanjiResponse.from(kanjiById.get(card.getKanjiId())))
-                                .lapseCount(card.getLapseCount())
-                                .nextReviewAt(card.getNextReviewAt())
-                                .personalNote(card.getPersonalNote())
-                                .build())
+                .stubbornMissedDays(MistakeTracker.MISSED_DAYS_TO_STICK)
+                .words(ids.stream()
+                        .filter(kanjiById::containsKey)
+                        .map(id -> hardWord(kanjiById.get(id), cards.get(id), stubborn.get(id),
+                                mistakes.getOrDefault(id, Map.of())))
                         .toList())
+                .build();
+    }
+
+    private static HardWordsResponse.Word hardWord(Kanji kanji, UserKanjiSrs card, MistakeTracker.Status stubborn,
+                                                   Map<QuizDirection, List<PastMistake>> mistakes) {
+        Map.Entry<QuizDirection, PastMistake> confusedWith = mistakes.entrySet().stream()
+                .flatMap(entry -> entry.getValue().stream().map(mistake -> Map.entry(entry.getKey(), mistake)))
+                .max(Comparator.comparingLong(entry -> entry.getValue().times()))
+                .orElse(null);
+        return HardWordsResponse.Word.builder()
+                .kanji(KanjiResponse.from(kanji))
+                .lapseCount(card == null ? 0 : card.getLapseCount())
+                .nextReviewAt(card == null ? null : card.getNextReviewAt())
+                .personalNote(card == null ? null : card.getPersonalNote())
+                .stubborn(stubborn != null)
+                .missedDays(stubborn == null ? 0 : stubborn.missedDays())
+                .goodDaysNeeded(stubborn == null ? 0 : stubborn.goodDaysNeeded())
+                .confusedWith(confusedWith == null ? null : confusedWith.getValue().answer())
+                .confusedTimes(confusedWith == null ? 0 : (int) confusedWith.getValue().times())
+                .confusedDirection(confusedWith == null ? null : confusedWith.getKey())
                 .build();
     }
 
@@ -184,13 +220,17 @@ public class SrsService {
         srsRepository.save(card);
     }
 
-    /** Id các từ khó của người học - nguồn cho trắc nghiệm chỉ gồm từ khó. */
+    /** Id các từ khó của người học (từ cứng đầu, rồi từ quên nhiều lần) - nguồn cho trắc nghiệm chỉ gồm từ khó. */
+    @Transactional(readOnly = true)
     public List<Long> hardWordIds(Long userId) {
-        return srsRepository
-                .findByUserIdAndLapseCountGreaterThanEqualOrderByLapseCountDesc(userId, srsProperties.getHardWordLapses())
-                .stream()
-                .map(UserKanjiSrs::getKanjiId)
-                .toList();
+        return hardWordIds(learnerHistoryService.stubbornWords(userId), srsRepository
+                .findByUserIdAndLapseCountGreaterThanEqualOrderByLapseCountDesc(userId, srsProperties.getHardWordLapses()));
+    }
+
+    private static List<Long> hardWordIds(Map<Long, MistakeTracker.Status> stubborn, List<UserKanjiSrs> lapsed) {
+        Set<Long> ids = new LinkedHashSet<>(stubborn.keySet());
+        lapsed.forEach(card -> ids.add(card.getKanjiId()));
+        return new ArrayList<>(ids);
     }
 
     @Transactional
@@ -388,7 +428,8 @@ public class SrsService {
                 .dueForReview(due)
                 .stillLearning(Math.max(learning, 0))
                 .deeplyMemorized(mastered)
-                .hardWords(srsRepository.countByUserIdAndLapseCountGreaterThanEqual(userId, srsProperties.getHardWordLapses()))
+                // Cùng danh sách với trang Từ khó: từ cứng đầu và từ quên nhiều lần.
+                .hardWords(hardWordIds(userId).size())
                 .build();
     }
 }
